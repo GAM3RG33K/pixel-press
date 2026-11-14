@@ -393,9 +393,22 @@ function UpdatesSection() {
   const [progress, setProgress] = useState<number | null>(null);
   const [bytes, setBytes] = useState<number>(0);
   const [contentLength, setContentLength] = useState<number>(0);
+  const [stalled, setStalled] = useState(false);
   // Hold the plugin's Update object so install() doesn't re-run check()
   // (a second network round-trip that can hang silently and looks like 0%).
   const updateRef = useRef<import("@tauri-apps/plugin-updater").Update | null>(null);
+  const lastEventAtRef = useRef<number>(0);
+
+  // Watchdog: if no progress event arrives for 12s during install, surface a
+  // stalled warning with a retry + manual download link instead of a frozen 0%.
+  useEffect(() => {
+    if (state !== "installing") return;
+    lastEventAtRef.current = Date.now();
+    const id = window.setInterval(() => {
+      if (Date.now() - lastEventAtRef.current > 12_000) setStalled(true);
+    }, 2_000);
+    return () => window.clearInterval(id);
+  }, [state]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -429,8 +442,9 @@ function UpdatesSection() {
 
   const install = useCallback(async () => {
     if (!update) return;
-    setState("installing"); setProgress(0); setBytes(0); setContentLength(0); setError(null);
+    setState("installing"); setProgress(null); setBytes(0); setContentLength(0); setError(null); setStalled(false);
     try {
+      const { diag } = await import("@/lib/diagnostics");
       let result = updateRef.current;
       if (!result) {
         const { check: checkForUpdates } = await import("@tauri-apps/plugin-updater");
@@ -440,10 +454,14 @@ function UpdatesSection() {
       if (!result) { setState("up-to-date"); return; }
       let downloaded = 0;
       let total = 0;
+      diag.info("updater", "update download start", { version: update.version });
       await result.downloadAndInstall((event) => {
+        lastEventAtRef.current = Date.now();
+        setStalled(false);
         if (event.event === "Started") {
           total = event.data.contentLength ?? 0;
           setContentLength(total);
+          diag.info("updater", "update download started", { contentLength: total || null });
         } else if (event.event === "Progress") {
           downloaded += event.data.chunkLength ?? 0;
           setBytes(downloaded);
@@ -452,6 +470,7 @@ function UpdatesSection() {
           setProgress(total > 0 ? Math.floor((downloaded / total) * 100) : null);
         } else if (event.event === "Finished") {
           setProgress(100);
+          diag.info("updater", "update download finished", { bytes: downloaded });
         }
       });
       setState("ready");
@@ -483,6 +502,19 @@ function UpdatesSection() {
         const known = progress !== null;
         const mb = (bytes / (1024 * 1024)).toFixed(1);
         const totalMb = contentLength > 0 ? (contentLength / (1024 * 1024)).toFixed(1) : null;
+        if (stalled) {
+          return (
+            <div className="mt-4 rounded-lg border border-warning/40 bg-warning/5 px-3 py-3" role="alert">
+              <p className="text-[11px] font-semibold text-warning">No download activity for 12s.</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">{mb} MB downloaded so far{totalMb ? ` of ${totalMb} MB` : ""}. The connection may be stalled or GitHub is slow — your bytes are counted below and the download resumes information only when data flows again.</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" onClick={() => { setStalled(false); lastEventAtRef.current = Date.now(); }} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[11px] text-foreground hover:bg-accent">Keep waiting</button>
+                <button type="button" onClick={() => { setStalled(false); void install(); }} className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-[11px] text-primary hover:bg-primary/20">Retry download</button>
+                <a href="https://github.com/GAM3RG33K/pixel-press/releases" target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-[11px] text-muted-foreground hover:text-foreground">Get it manually ↓</a>
+              </div>
+            </div>
+          );
+        }
         return (
           <div className="mt-4 rounded-lg border border-primary/30 bg-primary/5 px-3 py-3">
             <div className="flex items-center justify-between text-[11px] text-primary">
@@ -498,7 +530,7 @@ function UpdatesSection() {
                 <div className="h-full w-1/3 animate-pulse rounded-full bg-primary/70" />
               )}
             </div>
-            <p className="mt-2 text-[10px] text-muted-foreground">Keep the app open; it will restart when the install finishes. Size is reported by the server when available.</p>
+            <p className="mt-2 text-[10px] text-muted-foreground">Keep the app open; it will restart when the install finishes. Size is reported by the server when available. If this sits at 0%, the connection has stalled — you will get a manual-download option shortly.</p>
           </div>
         );
       }

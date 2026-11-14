@@ -56,7 +56,7 @@ The desktop app can update itself in place from **Settings → Updates** — sam
 - **production** (`pixel-press`) → latest published production release on GitHub Releases.
 - **development** (`pixel-press Dev`) → newest dev build published to `gam3rg33k.github.io/pixel-press/dev-latest.json` (a static manifest re-published on every dev tag push; mirror of the dev prerelease's `latest.json`).
 
-No silent updates; you always see what will be installed, and you can install later.
+No silent updates; you always see what will be installed, and you can install later. If a download stalls mid-update, the app tells you after 12 seconds with a live MB counter, a retry, and a manual-download link.
 
 ## How it works
 
