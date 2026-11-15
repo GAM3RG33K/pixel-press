@@ -39,6 +39,7 @@ test("local encode: probe runs with zero file-metadata in network traffic", asyn
   });
 
   await page.goto("/");
+  await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
 
   // Route into the single-file flow via the keyboard map, then inject the clip.
   await page.keyboard.press("1");

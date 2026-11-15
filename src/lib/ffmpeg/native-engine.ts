@@ -1,11 +1,11 @@
 /**
  * Native engine bridge — runs the downloaded/PATH `ffmpeg`/`ffprobe` as real
- * subprocesses instead of the WASM core. Used automatically when the app runs
- * inside the Tauri shell; the browser keeps using the WASM service.
+ * subprocesses. This is the only engine: the app is fully native and never
+ * touches WASM.
  *
  * The frontend builds argument lists from `command-builder` (single source of
- * truth shared with the WASM path), and `src-tauri/src/encode.rs` only
- * executes them, streams progress, and cleans up.
+ * truth — it is also unit-tested in isolation), and `src-tauri/src/encode.rs`
+ * only executes them, streams progress, and cleans up.
  */
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { listen } from "@tauri-apps/api/event";
@@ -383,7 +383,7 @@ export interface NativeEncodeResult {
   log: string[];
 }
 
-/** Native encode — same shape as `FfmpegService.encode`, minus the WASM core. */
+/** Native encode — same shape as the old WASM encoder service, minus the WASM core. */
 export async function nativeEncode(options: NativeEncodeOptions): Promise<NativeEncodeResult> {
   const requestId = crypto.randomUUID();
   diag.info("native-engine", "native encode start", {

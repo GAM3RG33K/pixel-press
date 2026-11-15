@@ -11,7 +11,6 @@ import {
   type UserPreferences,
 } from "@/lib/settings";
 import { isTauri, listLlmCandidates, downloadLlm, checkLlm, planWithNativeLlm, type LlmCandidate } from "@/lib/tauri";
-import { downloadModel, isModelCached, deleteModelFromCache } from "@/lib/ai/webllm";
 import { cn } from "@/lib/utils";
 import { registerTask, completeTask, failTask, updateTask } from "@/lib/tasks/registry";
 import { etaFromProgress, formatRemaining } from "@/lib/format";
@@ -85,7 +84,7 @@ export function AiSettingsCard() {
         setLlmReady(null);
       }
     } else {
-      setLlmReady(await isModelCached('smollm2-360m'));
+      setLlmReady(null);
     }
   };
 
@@ -129,32 +128,7 @@ export function AiSettingsCard() {
       return;
     }
 
-    // Fallback: WebLLM path (web-only build)
-    setIsDownloading(true);
-    setStatus('Downloading model…');
-    const taskId = registerTask({
-      workbench: "ai",
-      label: "Local AI · WebLLM model",
-      stage: "Downloading model…",
-      progress: null,
-      cancel: null,
-    });
-    try {
-      const result = await downloadModel('smollm2-360m', ({ progress, text }) => {
-        setDownloadProgress(progress);
-        updateTask(taskId, { progress, stage: text ?? `Downloading model · ${progress}%` });
-      });
-      await refresh();
-      if (result.ok) completeTask(taskId); else failTask(taskId, result.error ?? 'unknown error');
-      setStatus(result.ok ? 'Model cached and ready.' : `Download failed: ${result.error ?? 'unknown error'}`);
-    } catch (e) {
-      failTask(taskId, e instanceof Error ? e.message : String(e));
-      setStatus(`Download failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setIsDownloading(false);
-      setDownloadProgress(null);
-      window.setTimeout(() => setStatus(null), 2500);
-    }
+    setStatus('Local model download requires the native build.');
   };
 
   const handleDelete = async () => {
@@ -165,9 +139,7 @@ export function AiSettingsCard() {
       setStatus(ok ? 'Model removed.' : 'Could not delete model.');
       await refresh();
     } else {
-      await deleteModelFromCache('smollm2-360m');
-      setStatus('Model removed.');
-      await refresh();
+      setStatus('Local model management requires the native build.');
     }
   };
 

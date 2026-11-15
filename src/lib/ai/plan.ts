@@ -3,10 +3,9 @@
  * (Compress, Compare, Optimize).
  *
  * Preference order:
- *  1. On-device LLM (SmolLM2-360M) via native llama.cpp inference — Tauri only,
- *     when the model is downloaded and AI mode is not `rule-engine`.
- *  2. WebLLM (browser build) when running outside Tauri.
- *  3. Deterministic rule engine — always available, used for `rule-engine` mode
+ *  1. On-device LLM (SmolLM2-360M) via native llama.cpp inference — when the
+ *     model is downloaded and AI mode is not `rule-engine`.
+ *  2. Deterministic rule engine — always available, used for `rule-engine` mode
  *     and as the fallback on any AI failure.
  */
 
@@ -16,7 +15,6 @@ import type { VideoMetadata } from '../../types/media';
 import type { AIMode } from '../settings';
 import { diag } from '../diagnostics';
 import { isTauri, checkLlm, planWithNativeLlm } from '../tauri';
-import { planWithAI } from './webllm';
 import {
   applyIntentConstraints,
   parseIntentConstraints,
@@ -139,13 +137,8 @@ export async function resolvePlan(
     }
   }
 
-  // Browser fallback — WebLLM.
-  const web = await planWithAI(
-    metadata,
-    intent,
-    aiMode as 'smollm2-360m' | 'qwen2-0.5b' | 'rule-engine',
-  );
-  return web;
+  // Non-Tauri / unknown environment: deterministic rules always win.
+  return { plan: fallback, used: 'rule-engine' };
 }
 
 /**

@@ -23,7 +23,7 @@ Local-first and fully local after first install — a native desktop app where F
 ## Operating Context
 
 - People shipping video-heavy sites (hero loops, background videos, documentation clips) who need small MP4/WebM outputs plus ready-to-paste `<video>` markup.
-- People tidying a folder of videos (e.g. a show's season of 480p episodes) with a batch optimize + zip workflow.
+- People tidying a folder of videos (e.g. a show's season of 480p episodes) with a batch optimize workflow — outputs written back beside the sources (mirrored `pixel-pressed-<ts>/` folder).
 - Runs fully offline after first launch; the app data dir holds downloaded ffmpeg/ffprobe and the optional LLM weights.
 
 ## Capabilities and Constraints
@@ -43,7 +43,7 @@ Local-first and fully local after first install — a native desktop app where F
 - Built-in updater (Settings → Updates): checks for updates against the app's flavor release channel, downloads the new build, installs it in place, and restarts — VS Code-style self-update. Prod checks published prod releases on GitHub Releases; dev checks the dev-latest prerelease feed (served from `gam3rg33k.github.io/pixel-press/dev-latest.json`). No silent updates; explicit user action required.
 - Platform targets (distribution): GitHub Releases on tag push (`v*.*.*`) — macOS Apple Silicon + Intel, Linux x64/ARM64 (4 legs). `-dev`-suffixed tags ship the development flavor ("pixel-press Dev", `com.pixelpress.app.dev`) as a draft prerelease, installable alongside production. Windows not shipped (x64 release leg failing — excluded pending diagnosis; ARM64 paused: native LLM backend does not link on MSVC ARM64). macOS builds are ad-hoc signed (unsigned distribution — no Developer ID yet).
 - No bundling of FFmpeg or LLM weights in the installer; installer stays ~15–30MB.
-- PWA milestone is frozen at tag `v0.0.0-pwa-milestone`; the native desktop line is the product.
+- PWA milestone is frozen at tag `v0.0.0-pwa-milestone`; the native desktop line is the only line, and the browser/WASM runtime has been fully removed from the tree (dev-bridge is a build-time-only harness).
 
 ## Brand Commitments
 

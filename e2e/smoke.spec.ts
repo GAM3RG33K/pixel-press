@@ -15,6 +15,7 @@ test.describe("the press — unified home", () => {
 
   test("hotkey 1 opens the single-file flow, back returns home", async ({ page }) => {
     await page.goto("/");
+    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
     await page.keyboard.press("1");
     await expect(page.getByRole("heading", { name: "Smart Compress" })).toBeVisible();
     await page.getByRole("button", { name: /Back to the press/i }).click();
@@ -23,6 +24,7 @@ test.describe("the press — unified home", () => {
 
   test("hotkey 2 opens the folder shrink flow, back returns home", async ({ page }) => {
     await page.goto("/");
+    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
     await page.keyboard.press("2");
     await expect(page.getByRole("heading", { name: "Folder shrink" })).toBeVisible();
     await page.getByRole("button", { name: /Back to the press/i }).click();
@@ -38,6 +40,7 @@ test.describe("the press — unified home", () => {
 
   test("help overlay toggles with ?", async ({ page }) => {
     await page.goto("/");
+    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
     await page.keyboard.press("?");
     await expect(page.getByRole("dialog", { name: "Keyboard map" })).toBeVisible();
     await page.keyboard.press("Escape");

@@ -1,31 +1,27 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { registerSW } from "virtual:pwa-register";
 
 import App from "./App";
-import { logIsolationState } from "@/lib/coi";
-import { cleanupOpfsOlderThan, OPFS_MAX_AGE_MS } from "@/lib/opfs";
 import "@fontsource-variable/schibsted-grotesk";
 import "@fontsource-variable/jetbrains-mono";
 import "./index.css";
 
-// Keep the app installable and offline-capable.
-registerSW({ immediate: true });
-
-// Startup garbage collection: drop staging files older than 24 hours.
-void cleanupOpfsOlderThan(OPFS_MAX_AGE_MS).catch((error: unknown) => {
-  console.warn("[opfs] startup cleanup failed", error);
-});
-
-logIsolationState();
-
-const container = document.getElementById("root");
-if (!container) {
-  throw new Error("Root element #root not found");
+// Browser development only: install a canned native-bridge so the UI can be
+// developed/tested without the app binaries. Never in production bundles.
+async function bootstrap() {
+  if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
+    const { installDevBridge } = await import("@/lib/dev-bridge");
+    installDevBridge();
+  }
+  const container = document.getElementById("root");
+  if (!container) {
+    throw new Error("Root element #root not found");
+  }
+  createRoot(container).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
 }
 
-createRoot(container).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+void bootstrap();

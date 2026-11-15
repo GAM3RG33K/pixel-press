@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Loader2, FolderOpen, XCircle } from "lucide-react";
 
 import { diag } from "@/lib/diagnostics";
-import { isTauri, tauriApi } from "@/lib/tauri";
+import { tauriApi } from "@/lib/tauri";
 
 const VIDEO_EXTENSION = /\.(mp4|webm|mov|mkv|avi|m4v)$/i;
 
@@ -29,34 +29,12 @@ export type PressRoute =
   | { kind: "single"; file: File; path?: string; sizeBytes?: number }
   | { kind: "folder"; files: File[]; tauriPath?: string; tauriPaths?: string[] };
 
-/** Collect files dropped via HTML5 entries, walking directories. */
-async function collectEntryFiles(entry: FileSystemEntry, prefix: string): Promise<File[]> {
-  if (entry.isFile) {
-    const file = await new Promise<File>((resolve, reject) => {
-      (entry as FileSystemFileEntry).file(resolve, reject);
-    });
-    const rel = `${prefix}${file.name}`;
-    try {
-      // webkitRelativePath is what the folder flow keys on.
-      Object.defineProperty(file, "webkitRelativePath", { value: rel });
-    } catch {
-      /* read-only in some engines — name still routes correctly */
-    }
-    return [file];
-  }
-  const reader = (entry as FileSystemDirectoryEntry).createReader();
-  const children = await new Promise<FileSystemEntry[]>((resolve, reject) => {
-    reader.readEntries(resolve, reject);
-  });
-  const nested = await Promise.all(
-    children.map((child) => collectEntryFiles(child, `${prefix}${entry.name}/`)),
-  );
-  return nested.flat();
-}
-
 /**
  * Unified drop surface: one video routes to the single-file flow, a folder or
  * multiple videos route to the folder flow. Infers intent — no tabs, no modes.
+ *
+ * Native-only: drops arrive as paths over the native bridge; there is no HTML5
+ * file-input fallback anymore (the app is a native shell).
  */
 export function PressDropZone({ onRoute }: { onRoute: (route: PressRoute) => void }) {
   const [dragging, setDragging] = useState(false);
@@ -68,52 +46,18 @@ export function PressDropZone({ onRoute }: { onRoute: (route: PressRoute) => voi
     window.setTimeout(() => setNotice(null), 4200);
   }, []);
 
-  const routeFiles = useCallback(
-    (files: File[]) => {
-      const videos = files.filter((f) => /video\//.test(f.type) || VIDEO_EXTENSION.test(f.name));
-      if (videos.length === 0) {
-        flashNotice("No supported video in that drop (MP4 · WebM · MOV · MKV · AVI).");
-        return;
-      }
-      if (videos.length === 1) {
-        onRoute({ kind: "single", file: videos[0]! });
-      } else {
-        onRoute({ kind: "folder", files: videos });
-      }
-    },
-    [onRoute, flashNotice],
-  );
+  const pickFolder = useCallback(() => {
+    tauriApi.pickFolder().then((dir) => {
+      if (dir) onRoute({ kind: "folder", files: [], tauriPath: dir });
+    }).catch((error: unknown) => {
+      diag.error("press", "folder pick failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }, [onRoute]);
 
-  const handleDrop = useCallback(
-    (event: DragEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      setDragging(false);
-      const items = Array.from(event.dataTransfer.items ?? []);
-      const entries = items
-        .map((item) => (typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))
-        .filter((e): e is FileSystemEntry => Boolean(e));
-
-      if (entries.length > 0 && entries.some((e) => e.isDirectory)) {
-        setBusy(true);
-        Promise.all(entries.map((e) => collectEntryFiles(e, "")))
-          .then((nested) => routeFiles(nested.flat()))
-          .catch((error: unknown) => {
-            diag.error("press", "directory walk failed", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-            flashNotice("Couldn't read that folder — try the folder picker instead.");
-          })
-          .finally(() => setBusy(false));
-        return;
-      }
-      routeFiles(Array.from(event.dataTransfer.files ?? []));
-    },
-    [routeFiles, flashNotice],
-  );
-
-  // Tauri: native drops carry paths, not File objects. Directories route to the folder flow.
+  // Native drops carry paths, not File objects. Directories route to the folder flow.
   useEffect(() => {
-    if (!isTauri()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
 
@@ -213,20 +157,6 @@ export function PressDropZone({ onRoute }: { onRoute: (route: PressRoute) => voi
     };
   }, [onRoute, flashNotice]);
 
-  const pickFolder = useCallback(() => {
-    if (isTauri()) {
-      tauriApi.pickFolder().then((dir) => {
-        if (dir) onRoute({ kind: "folder", files: [], tauriPath: dir });
-      }).catch((error: unknown) => {
-        diag.error("press", "folder pick failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-      return;
-    }
-    document.getElementById("press-folder-input")?.click();
-  }, [onRoute]);
-
   return (
     <div className="flex w-full flex-col items-center">
       <div
@@ -246,14 +176,13 @@ export function PressDropZone({ onRoute }: { onRoute: (route: PressRoute) => voi
           setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
-        onDrop={handleDrop}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            document.getElementById("press-file-input")?.click();
+            pickFolder();
           }
         }}
-        onClick={() => document.getElementById("press-file-input")?.click()}
+        onClick={pickFolder}
       >
         {busy ? (
           <>
@@ -279,24 +208,6 @@ export function PressDropZone({ onRoute }: { onRoute: (route: PressRoute) => voi
             </p>
           </>
         )}
-        <input
-          id="press-file-input"
-          type="file"
-          accept="video/*,.mkv,.avi,.mov"
-          multiple
-          className="sr-only"
-          onChange={(event) => routeFiles(Array.from(event.target.files ?? []))}
-        />
-        <input
-          id="press-folder-input"
-          type="file"
-          // @ts-expect-error – non-standard but universally supported for folder picks
-          webkitdirectory=""
-          directory=""
-          multiple
-          className="sr-only"
-          onChange={(event) => routeFiles(Array.from(event.target.files ?? []))}
-        />
       </div>
 
       <button

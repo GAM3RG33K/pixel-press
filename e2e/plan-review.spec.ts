@@ -4,6 +4,7 @@ test.use({ serviceWorkers: "block" });
 
 test("advanced mode reveals editable controls and save-preset", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
   await page.keyboard.press("1");
   await page.setInputFiles("#file-input", "/tmp/planreview-sample.mp4");
   await expect(page.getByLabel("Plan review", { exact: false })).toBeVisible({ timeout: 120_000 });
@@ -14,6 +15,7 @@ test("advanced mode reveals editable controls and save-preset", async ({ page })
 
 test("intent beyond rule-engine coverage opens the model-required modal", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
   await page.keyboard.press("1");
   await page.setInputFiles("#file-input", "/tmp/planreview-sample.mp4");
   await expect(page.getByLabel("Plan review", { exact: false })).toBeVisible({ timeout: 120_000 });

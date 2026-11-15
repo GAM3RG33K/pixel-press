@@ -4,7 +4,7 @@ import { CheckCircle2, Loader2, Play, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { codecFallbackNotice, uniqueFallbackNotices } from "@/lib/ffmpeg/plan";
 import type { EncoderCapabilities } from "@/types/media";
-import { isTauri, tauriApi } from "@/lib/tauri";
+import { tauriApi } from "@/lib/tauri";
 
 import { CodecFallbackNotice } from "./CodecFallbackNotice";
 
@@ -31,23 +31,11 @@ export function EngineCheckCard() {
   async function runCheck() {
     setState({ status: "loading" });
     try {
-      if (isTauri()) {
-        const { nativeCapabilities } = await import("@/lib/ffmpeg/native-engine");
-        const capabilities = await nativeCapabilities();
-        setState({
-          status: "ready",
-          multithreaded: true,
-          capabilities,
-        });
-        return;
-      }
-      const { getFfmpegService } = await import("@/lib/ffmpeg/service");
-      const service = getFfmpegService();
-      const engine = await service.load();
-      const capabilities = await service.getCapabilities();
+      const { nativeCapabilities } = await import("@/lib/ffmpeg/native-engine");
+      const capabilities = await nativeCapabilities();
       setState({
         status: "ready",
-        multithreaded: engine.multithreaded,
+        multithreaded: true,
         capabilities,
       });
     } catch (error) {
@@ -91,9 +79,7 @@ export function EngineCheckCard() {
             Engine diagnostics
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            {isTauri()
-              ? "Run the downloaded native FFmpeg and report its available encoders."
-              : "Download the WASM core once and report the available encoders."}
+            Run the downloaded native FFmpeg and report its available encoders.
           </p>
         </div>
         <Button
@@ -148,8 +134,7 @@ export function EngineCheckCard() {
         </p>
       ) : null}
 
-      {isTauri() ? (
-        <div className="mt-4 rounded-lg border border-info/30 bg-info/5 p-3 text-xs text-info">
+      <div className="mt-4 rounded-lg border border-info/30 bg-info/5 p-3 text-xs text-info">
           <p className="font-medium">Running in Tauri (native engine)</p>
           <p className="mt-1 opacity-90">
             Encodes run on the downloaded native FFmpeg — the WASM core is not used in this app.
@@ -182,7 +167,6 @@ export function EngineCheckCard() {
             </p>
           ) : null}
         </div>
-      ) : null}
     </section>
   );
 }

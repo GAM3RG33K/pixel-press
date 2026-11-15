@@ -2,12 +2,12 @@
 
 A **local-first, local-only** video compressor available as a native desktop app. FFmpeg and the local LLM are installed on first launch via a tested download manager; nothing is uploaded anywhere — every byte is processed on your device.
 
-> Status: pixel-press on `main` — a native desktop app for macOS and Linux; CI release pipeline live (4 shipping targets, tag-push triggered). Recent additions: tasks-in-progress tray, huge-file smart probe, consolidated cache + Settings drawer (Engine | Cache | Updates | Backup), built-in update check, intent-first plan review with Advanced user mode, named presets, and config Backup & Restore. PWA milestone preserved at `v0.0.0-pwa-milestone` on `main`.
+> Status: pixel-press on `main` — a single native desktop app for macOS and Linux; no browser build exists, no WASM FFmpeg, no in-browser LLM. CI release pipeline live (4 shipping targets, tag-push triggered). Recent additions: tasks-in-progress tray, huge-file smart probe, consolidated cache + Settings drawer (Engine | Cache | Updates | Backup), intent-first plan review with Advanced user mode, named presets, config Backup & Restore, and zero-copy output handling (encoded files never enter the webview).
 
 ## Why this overhaul now
 
-- The browser-WASM FFmpeg build crashes reliably on inputs we use (VP9 Memory-access-OOB); native build encodes cleanly.
-- Bundled GPU-accelerated LLM inference is dramatically faster than WebLLM.
+- 100% native: no browser build, no WASM FFmpeg, no WebLLM — the app is the Tauri shell and a native subprocess bridge only. (WASM era is recorded at tag `v0.0.0-pwa-milestone`.)
+- Bundled GPU-accelerated LLM inference is dramatically faster than any in-browser model.
 - Fully offline after first install: no browser sandbox, no cross-origin isolation tricks, no first-load download cliff.
 
 Distribution format: GitHub Releases triggered by tag push (`v*.*.*`).

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import JSZip from "jszip";
 import {
   ArrowDownToLine,
   ArrowLeft,
+  FolderOpen,
   FileVideo,
   Loader2,
   ScanSearch,
@@ -12,8 +12,7 @@ import {
 } from "lucide-react";
 import type { VideoMetadata } from "@/types/media";
 import { Button } from "@/components/ui/button";
-import { getFfmpegService } from "@/lib/ffmpeg/service";
-import { isNativeEngine, nativeProbe, nativeEncode, nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
+import { nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
 import { isTauri, tauriApi, checkLlm } from "@/lib/tauri";
 import { parseFfprobeJson } from "@/lib/ffmpeg/ffprobe-parser";
 import { useAiMode } from "@/lib/ai/use-ai-mode";
@@ -30,7 +29,6 @@ import { logBeforeAfter } from "@/lib/compare-log";
 import { registerTask, updateTask, completeTask, failTask, cancelTask } from "@/lib/tasks/registry";
 import { estimateSizeBytes } from "@/lib/workflow";
 import { parseIntentConstraints, resolveOutputContainer, extensionFor } from "@/lib/ffmpeg/recipe";
-import { isModelCached } from "@/lib/ai/webllm";
 
 interface OptimizeCandidate {
   /** Browser flow only: the picked File. */
@@ -55,9 +53,11 @@ interface OptimizeCandidate {
   /** When the current encode started (for remaining-time estimates). */
   encodeStartedAt?: number | undefined;
   outputFileName?: string | undefined;
-  outputBlob?: Blob | undefined;
   /** Tauri flow: absolute path of the produced file. */
   outputAbsPath?: string;
+  /** Browser flow only: in-memory encoded bytes (small wasm outputs). */
+  outputBlob?: Blob | undefined;
+  outputBytes?: number | undefined;
   error?: string | undefined;
 }
 
@@ -75,7 +75,6 @@ export function OptimizeView({
   const [checkUp, setCheckUp] = useState<"idle" | "running" | "done">("idle");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [zipping, setZipping] = useState(false);
   const [optimizeIntent, setOptimizeIntent] = useState("");
   const [pickedDir, setPickedDir] = useState<string | null>(null);
   const [outputRoot, setOutputRoot] = useState<string | null>(null);
@@ -178,91 +177,20 @@ export function OptimizeView({
       void loadFromPaths(initialFolder.tauriPaths);
       return;
     }
-    if (initialFolder.files?.length) collectCandidates(initialFolder.files);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialFolder, folderNonce, loadFromPath, loadFromPaths]);
 
   const handleDirectory = useCallback(async () => {
-    if (isTauri()) {
-      try {
-        const dir = await tauriApi.pickFolder();
-        if (!dir) return;
-        await loadFromPath(dir);
-        return;
-      } catch (caught) {
-        const normalized = captureError(caught);
-        diag.error('optimize', `native directory scan failed: ${normalized.message}`, { stack: normalized.stack });
-        setError(`Could not scan folder: ${normalized.message}`);
-        return;
-      }
-    }
-
-    const picker = (window as unknown as {
-      showDirectoryPicker?: () => Promise<FileSystemDirectoryHandle>;
-    }).showDirectoryPicker;
-
-    if (!picker) {
-      const input = document.getElementById("optimize-directory-input") as HTMLInputElement | null;
-      input?.click();
-      return;
-    }
-
     try {
-      const handle = await picker();
-      const collected: File[] = [];
-      async function walk(dir: FileSystemDirectoryHandle, prefix: string) {
-        for await (const [name, child] of (dir as FileSystemDirectoryHandle & { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
-          if (child.kind === "file") {
-            const file = await (child as FileSystemFileHandle).getFile();
-            // @ts-expect-error – webkitRelativePath is read-only in TS lib
-            file.webkitRelativePath = `${prefix}${name}`;
-            collected.push(file);
-          } else if (child.kind === "directory") {
-            await walk(child as FileSystemDirectoryHandle, `${prefix}${name}/`);
-          }
-        }
-      }
-      await walk(handle, "");
-      collectCandidates(collected);
+      const dir = await tauriApi.pickFolder();
+      if (!dir) return;
+      await loadFromPath(dir);
     } catch (caught) {
-      if (caught instanceof DOMException && caught.name === "AbortError") {
-        diag.info('optimize', 'directory pick aborted by user');
-        return;
-      }
       const normalized = captureError(caught);
-      diag.error('optimize', `directory open failed: ${normalized.message}`, { stack: normalized.stack });
-      setError(`Could not open directory: ${normalized.message}`);
+      diag.error('optimize', `native directory scan failed: ${normalized.message}`, { stack: normalized.stack });
+      setError(`Could not scan folder: ${normalized.message}`);
     }
-  }, []);
-
-  const collectCandidates = useCallback((incoming: File[]) => {
-    // Map video files by path
-    const videos = new Map<string, File>();
-    for (const f of incoming) {
-      if (/\.(mp4|webm|mov|mkv|avi)$/i.test(f.name)) {
-        videos.set(f.webkitRelativePath || f.name, f);
-      }
-    }
-
-    const candidates: OptimizeCandidate[] = [];
-    for (const [path, f] of videos.entries()) {
-      candidates.push({
-        file: f,
-        filePath: path,
-        size: f.size,
-        name: f.name,
-        tagIndex: 0,
-        line: 1,
-        sourceFilePath: "local asset",
-        kind: "video",
-        status: "pending",
-      });
-    }
-
-    bulkCancelledRef.current = false;
-    setCheckUp("idle");
-    setCandidates(candidates);
-  }, []);
+  }, [loadFromPath]);
 
   // Display recipe for the review table — resolved from the first probed candidate.
   // Encode resolves per file (AI may tailor per file); user hand-edits/presets apply uniformly via `override`.
@@ -313,17 +241,9 @@ export function OptimizeView({
       if (!candidate || candidate.metadata) continue;
       try {
         let metadata: VideoMetadata | null = null;
-        if (candidate.absolutePath && isTauri()) {
+        if (candidate.absolutePath) {
           const raw = await tauriApi.ffprobeJson(candidate.absolutePath);
           metadata = parseFfprobeJson(raw, candidate.name, candidate.size);
-        } else if (candidate.file) {
-          if (isNativeEngine()) {
-            const probe = await nativeProbe(candidate.file, candidate.name);
-            metadata = probe.metadata;
-          } else {
-            const probe = await getFfmpegService().probe({ input: candidate.file, fileName: candidate.name });
-            metadata = probe.metadata;
-          }
         }
         const found = metadata;
         if (found) {
@@ -348,11 +268,8 @@ export function OptimizeView({
     if (!constraints.unhandled) return false;
     if (aiMode === "rule-engine") return true;
     try {
-      if (isTauri()) {
-        const status = await checkLlm("smollm2-360m");
-        return !status.ready;
-      }
-      return !(await isModelCached("smollm2-360m"));
+      const status = await checkLlm("smollm2-360m");
+      return !status.ready;
     } catch {
       return true;
     }
@@ -410,31 +327,19 @@ export function OptimizeView({
 
       const fileName = candidate.name;
       const base = fileName.replace(/\.[^./]+$/, "");
-      const useNative = isNativeEngine();
-      const isFileMode = useNative && Boolean(candidate.absolutePath);
+      const isFileMode = Boolean(candidate.absolutePath);
+      if (!isFileMode) {
+        throw new Error("candidate lost its absolute path — native shell required");
+      }
 
       // Probe duration up front so percent progress is accurate (native ffprobe when available).
       let durationSeconds = 3;
       let metadata: import("@/types/media").VideoMetadata | null = null;
       try {
-        if (isFileMode) {
-          const absPath = candidate.absolutePath!;
-          const raw = await tauriApi.ffprobeJson(absPath);
-          metadata = parseFfprobeJson(raw, fileName, candidate.size);
-          durationSeconds = Math.max(0.1, metadata.duration);
-        } else if (useNative && candidate.file) {
-          const probe = await nativeProbe(candidate.file, fileName);
-          metadata = probe.metadata;
-          durationSeconds = Math.max(0.1, probe.metadata.duration);
-        } else if (candidate.file) {
-          const probe = await getFfmpegService().probe({
-            input: candidate.file,
-            fileName,
-            signal: abortRef.current.signal,
-          });
-          metadata = probe.metadata;
-          durationSeconds = Math.max(0.1, probe.metadata.duration);
-        }
+        const absPath = candidate.absolutePath!;
+        const raw = await tauriApi.ffprobeJson(absPath);
+        metadata = parseFfprobeJson(raw, fileName, candidate.size);
+        durationSeconds = Math.max(0.1, metadata.duration);
       } catch (probeError) {
         diag.warn("optimize", "duration probe failed — progress will be approximate", {
           index,
@@ -531,12 +436,11 @@ export function OptimizeView({
           signal: abortRef.current.signal,
           onProgress: setItemProgress,
         });
-        const encodedBytes = await (await import("@tauri-apps/plugin-fs")).readFile(outAbsPath);
         logBeforeAfter({
           label: `Optimize · ${candidate.name}`,
           inputFileName: candidate.name,
           inputBytes: candidate.size,
-          outputBytes: encodedBytes.byteLength,
+          outputBytes: done.sizeBytes,
           codec,
           crf,
           container: ext,
@@ -558,7 +462,7 @@ export function OptimizeView({
         setCandidates((prev) =>
           prev.map((c, i) =>
             i === index
-              ? { ...c, status: "done" as const, progress: 100, outputFileName: displayOut, outputAbsPath: outAbsPath, outputBlob: new Blob([encodedBytes.buffer as ArrayBuffer]) }
+              ? { ...c, status: "done" as const, progress: 100, outputFileName: displayOut, outputAbsPath: outAbsPath, outputBytes: done.sizeBytes }
               : c,
           ),
         );
@@ -566,63 +470,6 @@ export function OptimizeView({
         return;
       }
 
-      const encodeArgs = {
-        input: candidate.file as Blob,
-        inputFileName: fileName,
-        outputFileName: planOutputName,
-        codec,
-        crf,
-        durationSeconds: effectiveDuration,
-        stripAudio: recipe.audioHandling === "strip",
-        audioHandling: recipe.audioHandling,
-        subtitleHandling: recipe.subtitleHandling,
-        ...(subIndices !== undefined ? { subtitleStreamIndices: subIndices } : {}),
-        stripMetadata: recipe.stripMetadata,
-        ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
-        ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
-        faststart,
-        signal: abortRef.current.signal,
-      };
-
-      const encoded = useNative
-        ? await nativeEncode({ ...encodeArgs, onProgress: setItemProgress })
-        : await getFfmpegService().encode({
-            ...encodeArgs,
-            onProgress: ({ progress }: { progress: number }) => setItemProgress(progress),
-          });
-
-      const MIME: Record<string, string> = { mp4: "video/mp4", mov: "video/quicktime", mkv: "video/x-matroska", webm: "video/webm", avi: "video/x-msvideo" };
-      logBeforeAfter({
-        label: `Optimize · ${candidate.name}`,
-        inputFileName: candidate.name,
-        inputBytes: candidate.size,
-        outputBytes: encoded.data.byteLength,
-        codec,
-        crf,
-        container: ext,
-        encodeMs: encoded.durationMs,
-        metadata: metadata ?? candidate.metadata ?? null,
-        outputScale: recipe.targetScale,
-        audioHandling: recipe.audioHandling,
-        subtitleHandling: recipe.subtitleHandling,
-        stripMetadata: recipe.stripMetadata,
-      });
-      const blob = new Blob([encoded.data as Uint8Array<ArrayBuffer>], { type: MIME[ext] ?? "video/mp4" });
-      if (batchTaskRef.current) {
-        batchDoneRef.current += 1;
-        updateTask(batchTaskRef.current, {
-          stage: `${batchDoneRef.current} of ${batchTotalRef.current} · done`,
-        });
-      } else if (singleTaskId) {
-        completeTask(singleTaskId);
-      }
-      setCandidates((prev) =>
-        prev.map((c, i) =>
-          i === index
-            ? { ...c, status: "done" as const, progress: 100, outputFileName: planOutputName, outputBlob: blob }
-            : c,
-        ),
-      );
     } catch (caught) {
       const aborted =
         (caught instanceof DOMException && caught.name === "AbortError") ||
@@ -721,68 +568,8 @@ export function OptimizeView({
     abortRef.current?.abort();
   }, []);
 
-  const downloadZip = useCallback(async () => {
-    setZipping(true);
-    const zipTaskId = registerTask({
-      workbench: "optimize",
-      label: "Optimize · packaging zip",
-      stage: "Writing zip bundle…",
-      progress: null,
-      cancel: null,
-    });
-    try {
-      const zip = new JSZip();
-      // Manifest of optimizations for the developer to reconcile
-      const manifest: string[] = [];
-      let totalInBytes = 0;
-      let totalOutBytes = 0;
-
-      for (const c of candidates) {
-        totalInBytes += c.size;
-        const outName = c.outputFileName ?? `${c.name.replace(/\.[^./]+$/, "")}_optimized.mp4`;
-        if (c.outputBlob) {
-          totalOutBytes += c.outputBlob.size;
-          zip.file(outName, c.outputBlob);
-          manifest.push(
-            `${c.filePath}\n  -> ${outName} (${c.size}B -> ${c.outputBlob.size}B)`,
-          );
-        }
-      }
-
-      zip.file(
-        "optimization-report.txt",
-        [
-          "pixel-press — optimization report",
-          `Total inputs: ${candidates.length}`,
-          `Total size before: ${(totalInBytes / 1024 / 1024).toFixed(1)} MB`,
-          `Total size after:  ${(totalOutBytes / 1024 / 1024).toFixed(1)} MB`,
-          `Estimated saving:  ${totalInBytes > 0 ? Math.round((1 - totalOutBytes / totalInBytes) * 100) : 0}%`,
-          "",
-          "Per-file detail:",
-          ...manifest,
-        ].join("\n"),
-      );
-
-      const blob = await zip.generateAsync({ type: "blob" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = "pixel-press-optimized-bundle.zip";
-      anchor.click();
-      URL.revokeObjectURL(url);
-      completeTask(zipTaskId);
-    } catch (caught) {
-      const normalized = captureError(caught);
-      failTask(zipTaskId, normalized.message);
-      diag.error('optimize', `zip creation failed: ${normalized.message}`, { stack: normalized.stack });
-      setError(`Could not create zip: ${normalized.message}`);
-    } finally {
-      setZipping(false);
-    }
-  }, [candidates]);
-
   const totalBytes = useMemo(() => candidates.reduce((acc, c) => acc + c.size, 0), [candidates]);
-  const doneBytes = useMemo(() => candidates.reduce((acc, c) => acc + (c.outputBlob?.size ?? 0), 0), [candidates]);
+  const doneBytes = useMemo(() => candidates.reduce((acc, c) => acc + (c.outputBytes ?? 0), 0), [candidates]);
   const doneCount = candidates.filter((c) => c.status === "done").length;
   const finishedCount = candidates.filter(
     (c) => c.status === "done" || c.status === "failed" || c.status === "skipped",
@@ -857,20 +644,6 @@ export function OptimizeView({
               {checkUp === "running" ? "Checking…" : checkUp === "done" ? "Check-Up refreshed" : "Run folder Check-Up"}
             </Button>
           ) : null}
-          <input
-            id="optimize-directory-input"
-            type="file"
-            // @ts-expect-error – webkitdirectory is non-standard but HTML standard
-            webkitdirectory=""
-            multiple
-            className="sr-only"
-            onChange={(event) => {
-              const list = event.currentTarget.files;
-              if (!list) return;
-              const collected = Array.from(list);
-              collectCandidates(collected);
-            }}
-          />
           {candidates.length > 0 ? (
             <p className="text-xs text-muted-foreground">
               {pickedDir ? (
@@ -1025,6 +798,28 @@ export function OptimizeView({
                       <Square className="size-4" aria-hidden />
                       Cancel
                     </Button>
+                  ) : candidate.status === "done" && (candidate.outputAbsPath || candidate.outputBlob) ? (
+                    <>
+                      {candidate.outputAbsPath ? (
+                        <Button size="sm" variant="secondary" onClick={() => { void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: candidate.outputAbsPath })); }}>
+                          <FolderOpen className="size-4" aria-hidden />
+                          Reveal
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="secondary" onClick={() => {
+                          if (!candidate.outputBlob) return;
+                          const url = URL.createObjectURL(candidate.outputBlob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = candidate.outputFileName ?? `${candidate.name}-optimized.mp4`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}>
+                          <ArrowDownToLine className="size-4" aria-hidden />
+                          Download
+                        </Button>
+                      )}
+                    </>
                   ) : (
                     <Button
                       size="sm"
@@ -1065,10 +860,12 @@ export function OptimizeView({
                 Cancel all
               </Button>
             ) : null}
-            <Button variant="outline" onClick={downloadZip} disabled={zipping || candidates.every((c) => c.status !== "done")}>
-              {zipping ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
-              {zipping ? "Zipping…" : `Download zip bundle`}
-            </Button>
+            {isTauri() && outputRoot ? (
+              <Button variant="outline" onClick={() => { void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: outputRoot })); }}>
+                <FolderOpen className="size-4" aria-hidden />
+                Reveal output folder
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -1077,9 +874,9 @@ export function OptimizeView({
         <div className="press-paper rounded-xl p-4 text-xs text-muted-foreground">
           <h3 className="text-sm font-medium text-foreground">What you get</h3>
           <ul className="mt-2 space-y-1.5">
-            <li>· Optimized <code className="font-mono">.mp4</code> per video in the folder</li>
-            <li>· <code className="font-mono">optimization-report.txt</code> with bytes before/after</li>
-            <li>· A single <code className="font-mono">pixel-press-optimized-bundle.zip</code></li>
+            <li>· Optimized <code className="font-mono">.mp4</code> (or the container you chose) per video, written next to the source</li>
+            <li>· <code className="font-mono">pixel-pressed-&lt;timestamp&gt;/</code> mirror keeps your folder tree intact</li>
+            <li>· Nothing is uploaded; outputs land on disk and stay there</li>
           </ul>
           <p className="mt-3 leading-snug">
             Everything is encoded on this device. Nothing is uploaded.

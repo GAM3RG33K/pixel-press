@@ -12,8 +12,7 @@ import { useEffect, useState } from "react";
 import { BrainCircuit, Download, Loader2, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 
-import { isTauri, listLlmCandidates, downloadLlm, type LlmCandidate } from "@/lib/tauri";
-import { downloadModel } from "@/lib/ai/webllm";
+import { listLlmCandidates, downloadLlm, type LlmCandidate } from "@/lib/tauri";
 import { savePreferences } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 
@@ -38,16 +37,14 @@ export function ModelRequiredModal({
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    if (isTauri()) {
-      listLlmCandidates()
-        .then((models) => setSpec(models.find((m) => m.id === "smollm2-360m") ?? null))
-        .catch(() => setSpec(null));
-      listen<[string, number]>("download-progress", (event) => {
-        if (event.payload[0] === "llm:smollm2-360m") setProgress(event.payload[1]);
-      })
-        .then((fn) => { unlisten = fn; })
-        .catch(() => undefined);
-    }
+    listLlmCandidates()
+      .then((models) => setSpec(models.find((m) => m.id === "smollm2-360m") ?? null))
+      .catch(() => setSpec(null));
+    listen<[string, number]>("download-progress", (event) => {
+      if (event.payload[0] === "llm:smollm2-360m") setProgress(event.payload[1]);
+    })
+      .then((fn) => { unlisten = fn; })
+      .catch(() => undefined);
     return () => { unlisten?.(); };
   }, []);
 
@@ -64,12 +61,8 @@ export function ModelRequiredModal({
     setError(null);
     setProgress(0);
     try {
-      if (isTauri()) {
-        if (!spec) throw new Error("Model manifest unavailable — check Settings → Engine.");
-        await downloadLlm(spec.id, { url: spec.url, sha256: spec.sha256 });
-      } else {
-        await downloadModel("smollm2-360m");
-      }
+      if (!spec) throw new Error("Model manifest unavailable — check Settings → Engine.");
+      await downloadLlm(spec.id, { url: spec.url, sha256: spec.sha256 });
       await savePreferences({ aiMode: "smollm2-360m" });
       onModelReady();
     } catch (caught) {

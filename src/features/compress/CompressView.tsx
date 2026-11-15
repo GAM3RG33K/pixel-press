@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
+  FolderOpen,
   CheckCircle2,
   ChevronDown,
   Clipboard,
@@ -19,16 +20,13 @@ import { Button } from "@/components/ui/button";
 import { DropZone } from "@/components/DropZone";
 import { StageCard } from "@/components/stage-card";
 import { Marquee } from "@/components/marquee";
-import { getFfmpegService } from "@/lib/ffmpeg/service";
 import {
-  isNativeEngine,
   nativeStageInput,
   nativeProbeStaged,
   nativeCapabilities,
   nativeEncodeFile,
   nativeOutPath,
   nativeOutCachePath,
-  nativeReadAndRemove,
   nativeProbePath,
   tryProbeSlice,
   type NativeStagedInput,
@@ -63,7 +61,9 @@ interface OutputFile {
   fileName: string;
   sizeBytes: number;
   durationMs: number;
-  blob: Blob;
+  blob?: Blob;
+  /** Native path for on-disk outputs (Tauri) — used for Reveal-in-Finder instead of Blob downloads. */
+  path?: string;
   container: import("@/types/media").ContainerFormat;
 }
 
@@ -100,7 +100,7 @@ export function CompressView({
   const [showQualityTrials, setShowQualityTrials] = useState(false);
   const [qualityTrials, setQualityTrials] = useState<{
     status: "idle" | "running" | "done" | "error";
-    levels: { crf: number; bytes: number; fileName: string; blob: Blob }[];
+    levels: { crf: number; bytes: number; fileName: string; blob?: Blob; path?: string }[];
     error?: string;
   }>({ status: "idle", levels: [] });
   /** Temp copy of the selected file, staged once per selection. */
@@ -176,11 +176,10 @@ export function CompressView({
     return buildWorkbenchVariants(resolvedPlan, metadata.fileSize, metadata, "optimized", intentText, resolvedRecipe);
   }, [resolvedPlan, metadata, intentText, resolvedRecipe]);
 
-  // Pre-load engine when the user has a file so probe feels instant
+  // Native builds get capabilities from the downloaded ffmpeg directly.
   useEffect(() => {
     if (metadata) {
-      getFfmpegService()
-        .getCapabilities()
+      nativeCapabilities()
         .then(setCapabilities)
         .catch(() => undefined);
     }
@@ -219,7 +218,7 @@ export function CompressView({
 
     try {
       let metadataResult;
-      if (isNativeEngine()) {
+      if (true) {
         if (stagedRef.current) {
           const oldDir = stagedRef.current.dir;
           void import("@tauri-apps/api/core").then((m) => m.invoke("cleanup_encode_dir", { path: oldDir }));
@@ -253,14 +252,6 @@ export function CompressView({
         stagedRef.current = staged;
         metadataResult = sliced ?? (await nativeProbeStaged(staged, incoming.name, incoming.size));
         setCapabilities(await nativeCapabilities().catch(() => null));
-      } else {
-        const service = getFfmpegService();
-        metadataResult = await service.probe({
-          input: incoming,
-          fileName: incoming.name,
-          signal: abortRef.current.signal,
-        });
-        service.getCapabilities().then(setCapabilities).catch(() => undefined);
       }
       setMetadata(metadataResult.metadata);
       setStageProgress(null);
@@ -289,7 +280,6 @@ export function CompressView({
   }, [initialFile, analyzeFile]);
 
   const CONTAINER_EXT: Record<string, string> = { mp4: "mp4", webm: "webm", mov: "mov", mkv: "mkv", avi: "avi" };
-  const CONTAINER_MIME: Record<string, string> = { mp4: "video/mp4", mov: "video/quicktime", mkv: "video/x-matroska", webm: "video/webm", avi: "video/x-msvideo" };
 
   const encodeNow = useCallback(async (modeOverride?: import("@/lib/settings").AIMode) => {
     if (!file || !metadata) return;
@@ -354,9 +344,7 @@ export function CompressView({
 
     const variantsToEncode = buildWorkbenchVariants(resolved.plan, metadata.fileSize, metadata, "optimized", intentText, recipe).variants;
       let taskId: string | null = null;
-    const useNative = isNativeEngine();
     try {
-      const service = useNative ? null : getFfmpegService();
       const encoded: OutputFile[] = [];
 
       for (const variant of variantsToEncode) {
@@ -367,6 +355,9 @@ export function CompressView({
         }
         const outExt = CONTAINER_EXT[variant.container] ?? "mp4";
         const outName = `${base}-${outExt === "mp4" ? "h264" : outExt}.${outExt}`;
+        const srcPath = sourcePathRef.current;
+        const sourceDir = srcPath ? srcPath.replace(/[/\\][^/\\]+$/, "") : null;
+        const sep = srcPath && srcPath.includes("\\") ? "\\" : "/";
         taskId = registerTask({
           workbench: "compress",
           label: `Compress · ${variant.label}`,
@@ -376,82 +367,51 @@ export function CompressView({
         });
         const currentTaskId = taskId;
 
-        let encodedResult;
-        if (useNative) {
-          let staged = stagedRef.current;
-          if (!sourcePathRef.current && !staged) {
-            staged = await nativeStageInput(file, outName);
-            stagedRef.current = staged;
-          }
-          const inputPath = sourcePathRef.current ?? staged!.tmpPath;
-          const outPath = staged ? nativeOutPath(staged, outName) : await nativeOutCachePath(outName);
-          const done = await nativeEncodeFile({
-            inputPath,
-            outputPath: outPath,
-            codec: variant.codec,
-            crf: variant.crf,
-            ...(variant.targetScale
-              ? {
-                  width: variant.targetScale.width,
-                  height: variant.targetScale.height,
-                }
-              : {}),
-            stripAudio: recipe.audioHandling === "strip",
-            audioHandling: recipe.audioHandling,
-            subtitleHandling: recipe.subtitleHandling,
-            ...(subIndices !== undefined ? { subtitleStreamIndices: subIndices } : {}),
-            stripMetadata: recipe.stripMetadata,
-            ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
-            ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
-            faststart: recipe.faststart && (variant.container === "mp4" || variant.container === "mov"),
-            durationSeconds: effectiveDuration,
-            onProgress: (p) => {
-              setProgress(p);
-              updateTask(currentTaskId, { progress: p, stage: `${variant.label} · encoding` });
-            },
-            signal: abortRef.current.signal,
-          });
-          const bytes = await nativeReadAndRemove(outPath);
-          if (!staged) {
-            const outDir = outPath.replace(/[/\\][^/\\]+$/, "");
-            void import("@tauri-apps/api/core").then((m) => m.invoke("cleanup_encode_dir", { path: outDir }));
-          }
-          encodedResult = {
-            data: bytes,
-            outputFileName: outName,
-            durationMs: done.durationMs,
-            sizeBytes: done.sizeBytes,
-            log: done.log,
-          };
-        } else {
-          encodedResult = await service!.encode({
-            input: file,
-            inputFileName: file.name,
-            outputFileName: outName,
-            codec: variant.codec,
-            crf: variant.crf,
-            ...(variant.targetScale
-              ? {
-                  width: variant.targetScale.width,
-                  height: variant.targetScale.height,
-                }
-              : {}),
-            stripAudio: recipe.audioHandling === "strip",
-            audioHandling: recipe.audioHandling,
-            subtitleHandling: recipe.subtitleHandling,
-            ...(subIndices !== undefined ? { subtitleStreamIndices: subIndices } : {}),
-            stripMetadata: recipe.stripMetadata,
-            ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
-            ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
-            faststart: recipe.faststart && (variant.container === "mp4" || variant.container === "mov"),
-            durationSeconds: effectiveDuration,
-            onProgress: ({ progress: p }) => {
-              setProgress(p);
-              updateTask(currentTaskId, { progress: p, stage: `${variant.label} · encoding` });
-            },
-            signal: abortRef.current.signal,
-          });
+        let staged = stagedRef.current;
+        if (!sourcePathRef.current && !staged) {
+          staged = await nativeStageInput(file, outName);
+          stagedRef.current = staged;
         }
+        const inputPath = sourcePathRef.current ?? staged!.tmpPath;
+        let outPath = staged ? nativeOutPath(staged, outName) : await nativeOutCachePath(outName);
+        if (sourceDir) {
+          const { invoke } = await import("@tauri-apps/api/core");
+          outPath = await invoke<string>("next_available_path", { path: `${sourceDir}${sep}${outName}` });
+        }
+        const done = await nativeEncodeFile({
+          inputPath,
+          outputPath: outPath,
+          codec: variant.codec,
+          crf: variant.crf,
+          ...(variant.targetScale
+            ? {
+                width: variant.targetScale.width,
+                height: variant.targetScale.height,
+              }
+            : {}),
+          stripAudio: recipe.audioHandling === "strip",
+          audioHandling: recipe.audioHandling,
+          subtitleHandling: recipe.subtitleHandling,
+          ...(subIndices !== undefined ? { subtitleStreamIndices: subIndices } : {}),
+          stripMetadata: recipe.stripMetadata,
+          ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
+          ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
+          faststart: recipe.faststart && (variant.container === "mp4" || variant.container === "mov"),
+          durationSeconds: effectiveDuration,
+          onProgress: (p) => {
+            setProgress(p);
+            updateTask(currentTaskId, { progress: p, stage: `${variant.label} · encoding` });
+          },
+          signal: abortRef.current.signal,
+        });
+        const encodedResult = {
+          data: undefined as undefined,
+          outputFileName: outName,
+          durationMs: done.durationMs,
+          sizeBytes: done.sizeBytes,
+          log: done.log,
+          path: outPath,
+        };
 
         if (variant.codec !== variant.requestedCodec) {
           setFallbackNotice(
@@ -463,7 +423,7 @@ export function CompressView({
           label: variant.label,
           inputFileName: file.name,
           inputBytes: sourceSizeRef.current ?? file.size,
-          outputBytes: encodedResult.data.byteLength,
+          outputBytes: encodedResult.sizeBytes ?? 0,
           codec: variant.codec,
           requestedCodec: variant.requestedCodec,
           crf: variant.crf,
@@ -478,18 +438,16 @@ export function CompressView({
         encoded.push({
           label: variant.label,
           fileName: encodedResult.outputFileName,
-          sizeBytes: encodedResult.data.byteLength,
+          sizeBytes: encodedResult.sizeBytes ?? 0,
           durationMs: encodedResult.durationMs,
-          blob: new Blob([encodedResult.data as Uint8Array<ArrayBuffer>], {
-            type: CONTAINER_MIME[variant.container] ?? "video/mp4",
-          }),
+          ...(encodedResult.path ? { path: encodedResult.path } : {}),
           container: variant.container,
         });
         completeTask(currentTaskId);
         setProgress(0);
 
         diag.info('compress', `variant encoded: ${variant.label}`, {
-          bytes: encodedResult.data.byteLength,
+          bytes: encodedResult.sizeBytes,
           durationMs: encodedResult.durationMs,
           crf: variant.crf,
           codec: variant.codec,
@@ -529,6 +487,15 @@ export function CompressView({
   }, [file, metadata, aiMode, override, recipeResult, intentText]);
 
   const download = useCallback((output: OutputFile) => {
+    // Native: the encoded file is already on disk — reveal it instead of copying into memory.
+    if (output.path) {
+      void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: output.path })).catch(() => undefined);
+      return;
+    }
+    if (!output.blob) {
+      diag.warn("compress", "download requested but no blob/path available", { fileName: output.fileName });
+      return;
+    }
     const url = URL.createObjectURL(output.blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -540,7 +507,7 @@ export function CompressView({
   const copySnippet = useCallback(
     async (kind: "html" | "jsx") => {
       if (outputs.length === 0) return;
-      const snippetOutputs = outputs.filter((output) => output.container === "mp4" || output.container === "mov" || output.container === "webm");
+      const snippetOutputs = outputs.filter((output) => (output.container === "mp4" || output.container === "mov" || output.container === "webm"));
       const snippet = buildVideoSnippet(
         (snippetOutputs.length > 0 ? snippetOutputs : outputs).map((output) => ({
           fileName: output.fileName,
@@ -573,20 +540,26 @@ export function CompressView({
     const base = resolvedRecipe.crf;
     const crfs = Array.from(new Set([Math.max(18, base - 6), base, Math.min(36, base + 6)]));
     setQualityTrials({ status: "running", levels: [] });
-    const useNative = isNativeEngine();
     const baseName = file.name.replace(/\.[^./]+$/, "") || "video";
-    const levels: { crf: number; bytes: number; fileName: string; blob: Blob }[] = [];
+    const levels: { crf: number; bytes: number; fileName: string; blob?: Blob; path?: string }[] = [];
     try {
       for (const crf of crfs) {
         if (abortRef.current?.signal.aborted) break;
         const outName = `${baseName}-q${crf}.mp4`;
         const codec = resolvedRecipe.targetCodec === "h265" ? "h265" : "h264";
-        if (useNative) {
+        {
           const staged = stagedRef.current;
           const inputPath = sourcePathRef.current ?? staged?.tmpPath;
           if (!inputPath) throw new Error("Source is no longer staged — re-drop the file.");
-          const outPath = staged ? nativeOutPath(staged, outName) : await nativeOutCachePath(outName);
-          await nativeEncodeFile({
+          const srcPath = sourcePathRef.current;
+          const srcDir = srcPath ? srcPath.replace(/[/\\][^/\\]+$/, "") : null;
+          const sep = srcPath && srcPath.includes("\\") ? "\\" : "/";
+          let outPath = staged ? nativeOutPath(staged, outName) : await nativeOutCachePath(outName);
+          if (srcDir) {
+            const { invoke } = await import("@tauri-apps/api/core");
+            outPath = await invoke<string>("next_available_path", { path: `${srcDir}${sep}${outName}` });
+          }
+          const done = await nativeEncodeFile({
             inputPath,
             outputPath: outPath,
             codec,
@@ -597,23 +570,7 @@ export function CompressView({
             onProgress: () => undefined,
             ...(abortRef.current?.signal ? { signal: abortRef.current.signal } : {}),
           });
-          const bytes = await nativeReadAndRemove(outPath);
-          levels.push({ crf, bytes: bytes.byteLength, fileName: outName, blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "video/mp4" }) });
-        } else {
-          const service = getFfmpegService();
-          const encoded = await service.encode({
-            input: file,
-            inputFileName: file.name,
-            outputFileName: outName,
-            codec,
-            crf,
-            stripAudio: resolvedRecipe.audioHandling === "strip",
-            faststart: true,
-            durationSeconds: metadata.duration,
-            onProgress: () => undefined,
-            ...(abortRef.current?.signal ? { signal: abortRef.current.signal } : {}),
-          });
-          levels.push({ crf, bytes: encoded.data.byteLength, fileName: outName, blob: new Blob([encoded.data as Uint8Array<ArrayBuffer>], { type: "video/mp4" }) });
+          levels.push({ crf, bytes: done.sizeBytes, fileName: outName, path: outPath });
         }
       }
       setQualityTrials({ status: "done", levels });
@@ -865,8 +822,8 @@ export function CompressView({
                       </p>
                     </div>
                     <Button size="sm" variant="secondary" onClick={() => download(output)}>
-                      <ArrowDownToLine className="size-4" aria-hidden />
-                      Download
+                      {output.path ? <FolderOpen className="size-4" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
+                      {output.path ? "Reveal in Finder" : "Download"}
                     </Button>
                   </li>
                 );
@@ -937,8 +894,8 @@ export function CompressView({
                           chips={[`${codecLabel} · CRF ${level.crf}`, resolvedRecipe.audioHandling === "strip" ? "no audio" : "audio kept"]}
                           {...(isMiddle ? { recommended: true } : {})}
                           action={
-                            <Button size="sm" variant="ghost" aria-label={`Download CRF ${level.crf}`} onClick={() => download({ label: `CRF ${level.crf}`, fileName: level.fileName, sizeBytes: level.bytes, durationMs: 0, blob: level.blob, container: "mp4" })}>
-                              <ArrowDownToLine className="size-4" aria-hidden />
+                            <Button size="sm" variant="ghost" aria-label={level.path ? `Reveal CRF ${level.crf}` : `Download CRF ${level.crf}`} onClick={() => download({ label: `CRF ${level.crf}`, fileName: level.fileName, sizeBytes: level.bytes, durationMs: 0, container: "mp4", ...(level.blob ? { blob: level.blob } : {}), ...(level.path ? { path: level.path } : {}) })}>
+                              {level.path ? <FolderOpen className="size-4" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
                             </Button>
                           }
                         />
