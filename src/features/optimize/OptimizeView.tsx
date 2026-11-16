@@ -2,10 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
+  CheckCheck,
   FolderOpen,
+  X,
   FileVideo,
   Loader2,
   ScanSearch,
+  Settings2,
   Square,
   Trash2,
   Zap,
@@ -60,6 +63,10 @@ interface OptimizeCandidate {
   /** Browser flow only: in-memory encoded bytes (small wasm outputs). */
   outputBlob?: Blob | undefined;
   outputBytes?: number | undefined;
+  /** Per-file recipe override; wins over the folder-level plan. */
+  config?: EncodeRecipe | undefined;
+  /** Source tags for the per-file recipe (badges shown in the popup). */
+  configSources?: RecipeSources | undefined;
   error?: string | undefined;
 }
 
@@ -87,6 +94,8 @@ export function OptimizeView({
   const [recipeResult, setRecipeResult] = useState<import("@/lib/ai/plan").ResolvedRecipeResult | null>(null);
   const [override, setOverride] = useState<{ recipe: EncodeRecipe; sources: RecipeSources } | null>(null);
   const [showModelModal, setShowModelModal] = useState(false);
+  /** Index of the file whose per-file config popup is open (null = closed). */
+  const [configIndex, setConfigIndex] = useState<number | null>(null);
   const [runningIntent, setRunningIntent] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
   const bestEffortRef = useRef(false);
@@ -303,6 +312,48 @@ export function OptimizeView({
     return chips.filter((chip) => !((chip.id === "vp9" && codecLabel === "VP9") || (chip.id === "h264" && codecLabel === "H.264")));
   }, [llmStatus.status, advancedMode, effectiveRecipeForChips, effectiveSourcesForChips]);
 
+  /** Recipe shown in the per-file config popup — candidate override wins over folder plan. */
+  const configFor = useCallback(
+    (index: number): { recipe: EncodeRecipe; sources: RecipeSources } => {
+      const candidate = candidates[index];
+      const globalRecipe: EncodeRecipe = override?.recipe ?? recipeResult?.recipe ?? {
+        targetCodec: "h264",
+        crf: 26,
+        outputContainer: "auto",
+        audioHandling: "copy",
+        subtitleHandling: { mode: "copy" },
+        stripMetadata: false,
+        faststart: true,
+      };
+      const globalSources: RecipeSources = override?.sources ?? recipeResult?.sources ?? {};
+      if (candidate?.config) {
+        return { recipe: candidate.config, sources: candidate.configSources ?? {} };
+      }
+      return { recipe: globalRecipe, sources: globalSources };
+    },
+    [candidates, override, recipeResult],
+  );
+
+  /** Apply a per-file recipe to ONE row (or ALL rows when `all` is set). */
+  const applyFileConfig = useCallback((index: number, recipe: EncodeRecipe, sources: RecipeSources, all: boolean) => {
+    setCandidates((prev) =>
+      prev.map((c, i) =>
+        all || i === index
+          ? { ...c, config: { ...recipe }, configSources: { ...sources } }
+          : c,
+      ),
+    );
+  }, []);
+
+  /** Clear the per-file override (row returns to the folder plan). */
+  const clearFileConfig = useCallback((index: number) => {
+    setCandidates((prev) =>
+      prev.map((c, i) =>
+        i === index ? { ...c, config: undefined, configSources: undefined } : c,
+      ),
+    );
+  }, []);
+
   const effectiveRecipe: EncodeRecipe = override?.recipe ?? recipeResult?.recipe ?? {
     targetCodec: "h264",
     crf: 26,
@@ -428,7 +479,7 @@ export function OptimizeView({
         });
       }
 
-      // AI (when enabled) decides the recipe per file; rule engine otherwise.
+      // Per-file config > folder override > per-file resolve.
       let codec: "h264" | "vp9" | "h265" = "h264";
       let crf = 26;
       let recipe: EncodeRecipe = {
@@ -440,7 +491,9 @@ export function OptimizeView({
         stripMetadata: false,
         faststart: true,
       };
-      if (metadata) {
+      if (candidate.config) {
+        recipe = { ...candidate.config };
+      } else if (metadata) {
         if (override) {
           recipe = { ...override.recipe };
         } else {
@@ -798,6 +851,93 @@ export function OptimizeView({
           </p>
         ) : null}
 
+        {configIndex !== null && candidates[configIndex] ? (() => {
+          const candidate = candidates[configIndex]!;
+          const { recipe: fileRecipe, sources: fileSources } = configFor(configIndex);
+          return (
+            <div role="dialog" aria-modal="true" aria-label={`Per-file config for ${candidate.name}`} className="fixed inset-0 z-50 flex items-center justify-center">
+              <button aria-label="Close" className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-sm" onClick={() => setConfigIndex(null)} />
+              <div className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-press-paper-edge bg-background shadow-2xl">
+                <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold tracking-tight">Per-file config</p>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground" title={candidate.filePath}>{candidate.filePath}</p>
+                    {candidate.metadata ? (
+                      <p className="mt-1 text-[10.5px] tabular-nums text-muted-foreground">
+                        {candidate.metadata.width}×{candidate.metadata.height} · {candidate.metadata.duration.toFixed(1)}s · {candidate.metadata.videoCodec}{candidate.metadata.hasAudio ? " · audio" : ""} · {(candidate.size / 1024 / 1024).toFixed(1)} MB
+                      </p>
+                    ) : null}
+                  </div>
+                  <button type="button" onClick={() => setConfigIndex(null)} aria-label="Close" className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+                    <X className="size-4" aria-hidden />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto px-5 py-3">
+                  {llmStatus.status === "ready" && optimizeIntent.trim() ? (
+                    <p className="mb-2 flex items-start gap-1.5 rounded-md border border-info/30 bg-info/5 px-3 py-2 text-[11px] text-info">
+                      <Zap className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                      <span><span className="font-medium">Folder intent:</span> {optimizeIntent}</span>
+                    </p>
+                  ) : null}
+                  {aiNote ? (
+                    <p className="mb-2 text-[10.5px] text-muted-foreground"><span className="text-foreground/80">AI plan —</span> {aiNote}</p>
+                  ) : null}
+                  <PlanReview
+                    recipe={fileRecipe}
+                    sources={fileSources}
+                    advancedMode={advancedMode}
+                    onAdvancedModeChange={setAdvancedMode}
+                    onRecipeChange={(next, changed) => {
+                      setCandidates((prev) =>
+                        prev.map((c, i) =>
+                          i === configIndex
+                            ? { ...c, config: { ...next }, configSources: { ...fileSources, [changed]: "you" } }
+                            : c,
+                        ),
+                      );
+                    }}
+                    userPresets={userPresets}
+                    onApplyPreset={(preset) => applyFileConfig(configIndex, applyPreset(preset).recipe, { ...fileSources, targetCodec: "preset", crf: "preset", audioHandling: "preset", subtitleHandling: "preset", outputContainer: "preset", stripMetadata: "preset", faststart: "preset", trimStart: "preset", trimEnd: "preset", targetScale: "preset", twoPass: "preset", preserveKeyframes: "preset" }, false)}
+                    onDeletePreset={deletePreset}
+                    onSavePreset={(name) => { void savePreset(name, fileRecipe); }}
+                    metadata={candidate.metadata ?? null}
+                    intentNotes={[]}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-secondary/30 px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => clearFileConfig(configIndex)}
+                    disabled={!candidate.config}
+                    className="text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground disabled:opacity-30"
+                  >
+                    Reset to folder plan
+                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => applyFileConfig(configIndex, fileRecipe, fileSources, true)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-info/40 bg-info/10 px-3 py-1.5 text-[11px] font-medium text-info transition-colors hover:bg-info/20"
+                    >
+                      <CheckCheck className="size-3.5" aria-hidden />
+                      Apply to all {candidates.length} files
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfigIndex(null)}
+                      className="rounded-md border border-border bg-transparent px-3 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })() : null}
+
         {candidates.length > 0 ? (
           <div className="overflow-hidden press-paper rounded-xl">
             <div className="border-b border-border/60 px-4 py-2.5">
@@ -904,24 +1044,38 @@ export function OptimizeView({
                       )}
                     </>
                   ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={working}
-                      onClick={() => {
-                        void shouldAskForModel().then((ask) => {
-                          if (ask) {
-                            pendingModelActionRef.current = () => void optimizeOne(index);
-                            setShowModelModal(true);
-                          } else {
-                            void optimizeOne(index);
-                          }
-                        });
-                      }}
-                    >
-                      <Zap className="size-4" aria-hidden />
-                      Press
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={working || !candidate.metadata}
+                        aria-label={`Configure ${candidate.filePath}`}
+                        title={candidate.metadata ? "Per-file config" : "Probe this file first (Check-Up)"}
+                        onClick={() => setConfigIndex(index)}
+                      >
+                        <Settings2 className="size-4" aria-hidden />
+                        {candidate.config ? <span className="ml-1 size-1.5 rounded-full bg-emerald-400" aria-hidden /> : null}
+                        Config
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={working}
+                        onClick={() => {
+                          void shouldAskForModel().then((ask) => {
+                            if (ask) {
+                              pendingModelActionRef.current = () => void optimizeOne(index);
+                              setShowModelModal(true);
+                            } else {
+                              void optimizeOne(index);
+                            }
+                          });
+                        }}
+                      >
+                        <Zap className="size-4" aria-hidden />
+                        Press
+                      </Button>
+                    </>
                   )}
                 </li>
               ))}
