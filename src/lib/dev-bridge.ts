@@ -71,10 +71,10 @@ export function installDevBridge(): void {
     });
 
   const fakeFolder = [
-    "Senior.Director.2023.1080p.WEB-DL.x264.AAC-[YTS.MX].mp4",
-    "Movie.Name.2024.1080p.WEBRip.10Bit.x265-GROUP.mkv",
-    "Another.Film.2022.720p.BluRay.x264-YTS.mp4",
-    "Sample.Movie.2020.1080p.WEB-DL.DD5.1.x264.mp4",
+    "Happy Patel - Khattarnak Jasoos (2026) 720p 10bit DS4K NF WEBRip x265 HEVC_Hindi DDP 5.1 ESub - Infinitefy[Compress].mkv",
+    "The.Interview.2014.1080p.10bit.BluRay.AV1.Opus.5.1-Retr0.mkv",
+    "Coyote.vs.Acme.2026.1080p.HEVC.x265.RMTeam.mkv",
+    "Me Time (2022) [720p] [WEBRip] [YTS.MX]/Me.Time.2022.720p.WEBRip.x264.AAC-[YTS.MX].mp4",
   ];
 
   // In-memory filesystem so the dev harness can "stage" files without a real disk.

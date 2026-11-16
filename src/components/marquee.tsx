@@ -34,7 +34,7 @@ export function Marquee({
       ref={ref}
       title={title}
       className={cn(
-        "min-w-0 overflow-hidden whitespace-nowrap",
+        "min-w-0 max-w-full overflow-hidden whitespace-nowrap inline-block",
         overflowing ? "marquee-active" : "text-ellipsis",
         className,
       )}
