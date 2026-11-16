@@ -230,7 +230,7 @@ export function installDevBridge(): void {
       case "read_file_text":
         return "";
       case "check_for_llm_at":
-        return { ready: false, path: null };
+        return { ready: true, path: "/stub/models/smollm2-360m.gguf" };
       case "available_models":
         return [];
       case "cache_stats":

@@ -80,6 +80,7 @@ export function AiSettingsCard() {
         if (smollm) setLlmSpec(smollm);
         const stat = await checkLlm('smollm2-360m');
         setLlmReady(stat.ready);
+        window.dispatchEvent(new CustomEvent('pixel-press:preferences-changed'));
       } catch {
         setLlmReady(null);
       }

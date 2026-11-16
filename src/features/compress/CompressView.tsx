@@ -46,6 +46,8 @@ import { resolveRecipe, type ResolvedRecipeResult } from "@/lib/ai/plan";
 import { PlanReview } from "@/components/plan-review";
 import { ModelRequiredModal } from "@/components/model-required-modal";
 import { useUserPresets } from "@/lib/use-user-presets";
+import { useLlmStatus } from "@/lib/use-llm-status";
+import { IntentBar } from "@/components/intent-bar";
 import type { EncodeRecipe, RecipeSources } from "@/lib/ffmpeg/recipe";
 import { useAiMode } from "@/lib/ai/use-ai-mode";
 import { registerTask, updateTask, completeTask, failTask, cancelTask } from "@/lib/tasks/registry";
@@ -126,7 +128,10 @@ export function CompressView({
   const [override, setOverride] = useState<{ recipe: EncodeRecipe; sources: RecipeSources } | null>(null);
   const { presets, advancedMode, setAdvancedMode, applyPreset, savePreset, deletePreset } = useUserPresets();
   const [showModelModal, setShowModelModal] = useState(false);
+  const [runningIntent, setRunningIntent] = useState(false);
+  const [aiNote, setAiNote] = useState<string | null>(null);
   const bestEffortRef = useRef(false);
+  const llmStatus = useLlmStatus();
 
   useEffect(() => {
     if (!metadata) {
@@ -171,6 +176,74 @@ export function CompressView({
   const resolvedSources: RecipeSources = override?.sources ?? recipeResult?.sources ?? {};
   const resolvedPlan = recipeResult?.plan ?? currentPlan;
   const resolvedPlanLabel = recipeResult?.used === 'ai' ? `AI plan: ${resolvedPlan.ruleSource}` : resolvedPlan.ruleSource;
+  /** Explicit "Run intent" — the only path that spends an on-device LLM call. */
+  const runIntent = useCallback(async () => {
+    if (!metadata || !intentText.trim()) return;
+    setRunningIntent(true);
+    setAiNote(null);
+    try {
+      const resolved = await resolveRecipe(metadata, intentText.trim(), aiMode === 'rule-engine' ? 'smollm2-360m' : aiMode);
+      setRecipeResult(resolved);
+      setOverride({ recipe: resolved.recipe, sources: resolved.sources });
+      setAiNote(
+        resolved.used === "ai"
+          ? `AI plan — ${resolved.plan.ruleSource}`
+          : `Rule engine (AI unavailable${resolved.error ? `: ${resolved.error}` : ""})`,
+      );
+    } catch (error) {
+      setAiNote(`Intent failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setRunningIntent(false);
+    }
+  }, [metadata, intentText, aiMode]);
+
+  /** Ready-to-select chips derived from the AI's current answer — regular users only. */
+  const intentChips = useMemo(() => {
+    if (llmStatus.status !== "ready" || advancedMode) return [];
+    const codecLabel =
+      resolvedRecipe.targetCodec === "vp9" ? "VP9"
+      : resolvedRecipe.targetCodec === "h265" ? "H.265"
+      : resolvedRecipe.targetCodec === "av1" ? "AV1"
+      : "H.264";
+    const chips: { id: string; label: string; onClick: () => void }[] = [
+      {
+        id: "vp9",
+        label: "Switch to WebM (VP9)",
+        onClick: () => setOverride({ recipe: { ...resolvedRecipe, targetCodec: "vp9" }, sources: { ...resolvedSources, targetCodec: "you" } }),
+      },
+      {
+        id: "h264",
+        label: "Switch to MP4 (H.264)",
+        onClick: () => setOverride({ recipe: { ...resolvedRecipe, targetCodec: "h264" }, sources: { ...resolvedSources, targetCodec: "you" } }),
+      },
+      {
+        id: "audio-toggle",
+        label: resolvedRecipe.audioHandling === "strip" ? "Restore audio" : "Strip audio",
+        onClick: () =>
+          setOverride({
+            recipe: { ...resolvedRecipe, audioHandling: resolvedRecipe.audioHandling === "strip" ? "copy" : "strip" },
+            sources: { ...resolvedSources, audioHandling: "you" },
+          }),
+      },
+      {
+        id: "1080p",
+        label: "Cap at 1080p",
+        onClick: () => setOverride({ recipe: { ...resolvedRecipe, targetScale: { width: 1920, height: 1080 } }, sources: { ...resolvedSources, targetScale: "you" } }),
+      },
+      {
+        id: "crf-small",
+        label: "Smaller file (CRF +4)",
+        onClick: () => setOverride({ recipe: { ...resolvedRecipe, crf: Math.min(51, resolvedRecipe.crf + 4) }, sources: { ...resolvedSources, crf: "you" } }),
+      },
+      {
+        id: "crf-quality",
+        label: "Cleaner (CRF −4)",
+        onClick: () => setOverride({ recipe: { ...resolvedRecipe, crf: Math.max(0, resolvedRecipe.crf - 4) }, sources: { ...resolvedSources, crf: "you" } }),
+      },
+    ];
+    return chips.filter((chip) => !((chip.id === "vp9" && codecLabel === "VP9") || (chip.id === "h264" && codecLabel === "H.264")));
+  }, [llmStatus.status, advancedMode, resolvedRecipe, resolvedSources]);
+
   const variantSet = useMemo(() => {
     if (!metadata) return null;
     return buildWorkbenchVariants(resolvedPlan, metadata.fileSize, metadata, "optimized", intentText, resolvedRecipe);
@@ -656,47 +729,22 @@ export function CompressView({
 
         {metadata ? (
           <>
-            <div className="press-paper rounded-xl p-4">
-              <label htmlFor="intent-bar" className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                Intent (optional)
-              </label>
-              <input
-                id="intent-bar"
-                value={intentText}
-                onChange={(event) => setIntentText(event.target.value)}
-                placeholder='e.g. "hero background video under 5MB, no audio" or "social media 1080p"'
-                className="mt-2 w-full rounded-md border border-border bg-background/60 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                {PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      setActivePresetId(preset.id);
-                      setIntentText(preset.intent);
-                    }}
-                    className={cn(
-                      "rounded-full border px-3 py-1.5 text-xs transition-colors",
-                      activePresetId === preset.id
-                        ? "border-primary/60 bg-primary/15 text-primary"
-                        : "border-border bg-card/40 text-muted-foreground hover:text-foreground",
-                    )}
-                    title={preset.description}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-              {removeAudioPlanned ? (
-                <p className="mt-2 text-[11px] text-muted-foreground">Audio will be stripped from the output.</p>
-              ) : null}
-              {recipeResult?.error && recipeResult.used === 'rule-engine' ? (
-                <p className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning" role="status">
-                  AI plan unavailable — used the rule engine ({recipeResult.error})
-                </p>
-              ) : null}
-            </div>
+            <IntentBar
+              status={llmStatus.status}
+              value={intentText}
+              onChange={setIntentText}
+              presets={PRESETS}
+              activePresetId={activePresetId}
+              onPresetClick={(preset) => {
+                setActivePresetId(preset.id);
+                setIntentText(preset.intent);
+              }}
+              onRunIntent={() => void runIntent()}
+              running={runningIntent}
+              aiNote={aiNote}
+              chips={intentChips}
+              {...(removeAudioPlanned ? { hint: "Audio will be stripped from the output." } : {})}
+            />
 
             <PlanReview
               recipe={resolvedRecipe}

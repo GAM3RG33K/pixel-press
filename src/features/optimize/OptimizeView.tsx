@@ -16,6 +16,8 @@ import { nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
 import { isTauri, tauriApi, checkLlm } from "@/lib/tauri";
 import { parseFfprobeJson } from "@/lib/ffmpeg/ffprobe-parser";
 import { useAiMode } from "@/lib/ai/use-ai-mode";
+import { useLlmStatus } from "@/lib/use-llm-status";
+import { IntentBar } from "@/components/intent-bar";
 import { resolveRecipe } from "@/lib/ai/plan";
 import { PlanReview } from "@/components/plan-review";
 import { ModelRequiredModal } from "@/components/model-required-modal";
@@ -85,7 +87,10 @@ export function OptimizeView({
   const [recipeResult, setRecipeResult] = useState<import("@/lib/ai/plan").ResolvedRecipeResult | null>(null);
   const [override, setOverride] = useState<{ recipe: EncodeRecipe; sources: RecipeSources } | null>(null);
   const [showModelModal, setShowModelModal] = useState(false);
+  const [runningIntent, setRunningIntent] = useState(false);
+  const [aiNote, setAiNote] = useState<string | null>(null);
   const bestEffortRef = useRef(false);
+  const llmStatus = useLlmStatus();
   const batchStartedAtRef = useRef<number | null>(null);
   const pendingModelActionRef = useRef<(() => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -201,16 +206,14 @@ export function OptimizeView({
       return;
     }
     let cancelled = false;
-    const timer = window.setTimeout(() => {
-      resolveRecipe(firstProbed, optimizeIntent.trim() || undefined, aiMode).then((result) => {
-        if (!cancelled) setRecipeResult(result);
-      });
-    }, 1200);
+    // Live preview uses the rule engine only — the LLM runs on explicit "Run intent".
+    resolveRecipe(firstProbed, optimizeIntent.trim() || undefined, "rule-engine").then((result) => {
+      if (!cancelled) setRecipeResult(result);
+    });
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
-  }, [firstProbed, optimizeIntent, aiMode]);
+  }, [firstProbed, optimizeIntent]);
 
   // Intent edit releases the preset/hand-edit override
   const lastOptimizeIntentRef = useRef(optimizeIntent);
@@ -221,6 +224,84 @@ export function OptimizeView({
       bestEffortRef.current = false;
     }
   }, [optimizeIntent]);
+
+  /** Explicit "Run intent" — the only path that spends an on-device LLM call. */
+  const runIntent = useCallback(async () => {
+    if (!firstProbed || !optimizeIntent.trim()) return;
+    setRunningIntent(true);
+    setAiNote(null);
+    try {
+      const resolved = await resolveRecipe(firstProbed, optimizeIntent.trim(), aiMode === "rule-engine" ? "smollm2-360m" : aiMode);
+      setRecipeResult(resolved);
+      setOverride({ recipe: resolved.recipe, sources: resolved.sources });
+      setAiNote(
+        resolved.used === "ai"
+          ? `AI plan — ${resolved.plan.ruleSource}`
+          : `Rule engine (AI unavailable${resolved.error ? `: ${resolved.error}` : ""})`,
+      );
+    } catch (error) {
+      setAiNote(`Intent failed: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setRunningIntent(false);
+    }
+  }, [firstProbed, optimizeIntent, aiMode]);
+
+  const effectiveRecipeForChips: EncodeRecipe = override?.recipe ?? recipeResult?.recipe ?? {
+    targetCodec: "h264",
+    crf: 26,
+    outputContainer: "auto",
+    audioHandling: "copy",
+    subtitleHandling: { mode: "copy" },
+    stripMetadata: false,
+    faststart: true,
+  };
+  const effectiveSourcesForChips: RecipeSources = override?.sources ?? recipeResult?.sources ?? {};
+
+  const intentChips = useMemo(() => {
+    if (llmStatus.status !== "ready" || advancedMode) return [];
+    const codecLabel =
+      effectiveRecipeForChips.targetCodec === "vp9" ? "VP9"
+      : effectiveRecipeForChips.targetCodec === "h265" ? "H.265"
+      : effectiveRecipeForChips.targetCodec === "av1" ? "AV1"
+      : "H.264";
+    const chips: { id: string; label: string; onClick: () => void }[] = [
+      {
+        id: "vp9",
+        label: "Switch to WebM (VP9)",
+        onClick: () => setOverride({ recipe: { ...effectiveRecipeForChips, targetCodec: "vp9" }, sources: { ...effectiveSourcesForChips, targetCodec: "you" } }),
+      },
+      {
+        id: "h264",
+        label: "Switch to MP4 (H.264)",
+        onClick: () => setOverride({ recipe: { ...effectiveRecipeForChips, targetCodec: "h264" }, sources: { ...effectiveSourcesForChips, targetCodec: "you" } }),
+      },
+      {
+        id: "audio-toggle",
+        label: effectiveRecipeForChips.audioHandling === "strip" ? "Restore audio" : "Strip audio",
+        onClick: () =>
+          setOverride({
+            recipe: { ...effectiveRecipeForChips, audioHandling: effectiveRecipeForChips.audioHandling === "strip" ? "copy" : "strip" },
+            sources: { ...effectiveSourcesForChips, audioHandling: "you" },
+          }),
+      },
+      {
+        id: "1080p",
+        label: "Cap at 1080p",
+        onClick: () => setOverride({ recipe: { ...effectiveRecipeForChips, targetScale: { width: 1920, height: 1080 } }, sources: { ...effectiveSourcesForChips, targetScale: "you" } }),
+      },
+      {
+        id: "crf-small",
+        label: "Smaller file (CRF +4)",
+        onClick: () => setOverride({ recipe: { ...effectiveRecipeForChips, crf: Math.min(51, effectiveRecipeForChips.crf + 4) }, sources: { ...effectiveSourcesForChips, crf: "you" } }),
+      },
+      {
+        id: "crf-quality",
+        label: "Cleaner (CRF −4)",
+        onClick: () => setOverride({ recipe: { ...effectiveRecipeForChips, crf: Math.max(0, effectiveRecipeForChips.crf - 4) }, sources: { ...effectiveSourcesForChips, crf: "you" } }),
+      },
+    ];
+    return chips.filter((chip) => !((chip.id === "vp9" && codecLabel === "VP9") || (chip.id === "h264" && codecLabel === "H.264")));
+  }, [llmStatus.status, advancedMode, effectiveRecipeForChips, effectiveSourcesForChips]);
 
   const effectiveRecipe: EncodeRecipe = override?.recipe ?? recipeResult?.recipe ?? {
     targetCodec: "h264",
@@ -668,15 +749,17 @@ export function OptimizeView({
         ) : null}
 
         <div className="max-w-xl">
-          <label htmlFor="optimize-intent" className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Intent (optional — AI picks codec/CRF/audio)
-          </label>
-          <input
-            id="optimize-intent"
+          <IntentBar
+            status={llmStatus.status}
             value={optimizeIntent}
-            onChange={(event) => setOptimizeIntent(event.target.value)}
-            placeholder='e.g. "keep the .mkv, strip audio" or "keep only english subs, smallest file"'
-            className="mt-1 w-full rounded-md border border-border bg-background/60 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+            onChange={setOptimizeIntent}
+            presets={[]}
+            activePresetId={null}
+            onPresetClick={() => undefined}
+            onRunIntent={() => void runIntent()}
+            running={runningIntent}
+            aiNote={aiNote}
+            chips={intentChips}
           />
         </div>
 

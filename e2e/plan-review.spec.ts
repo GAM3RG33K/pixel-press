@@ -19,7 +19,7 @@ test("intent beyond rule-engine coverage opens the model-required modal", async 
   await page.keyboard.press("1");
   await page.setInputFiles("#file-input", "/tmp/planreview-sample.mp4");
   await expect(page.getByLabel("Plan review", { exact: false })).toBeVisible({ timeout: 120_000 });
-  await page.getByLabel(/Intent \(optional\)/i).fill("rotate 90 degrees and make it exactly 42 megabytes");
+  await page.getByLabel(/Your goal/i).fill("rotate 90 degrees and make it exactly 42 megabytes");
   // wait for the debounced recipe resolution
   await page.waitForTimeout(800);
   await page.getByRole("button", { name: /Compress now/i }).click();
