@@ -4,6 +4,10 @@ A **local-first, local-only** video compressor available as a native desktop app
 
 > Status: pixel-press on `main` — a single native desktop app for macOS and Linux; no browser build exists, no WASM FFmpeg, no in-browser LLM. CI release pipeline live (4 shipping targets, tag-push triggered). Recent additions: tasks-in-progress tray, huge-file smart probe, consolidated cache + Settings drawer (Engine | Cache | Updates | Backup), intent-first plan review with Advanced user mode, named presets, config Backup & Restore, and zero-copy output handling (encoded files never enter the webview).
 
+## Why this project exists
+
+`pixel-press` is a shipping exercise in **local AI infrastructure**: it bundles a tiny on-device LLM (SmolLM2-360M GGUF via llama.cpp), a deterministic rule engine, and a native subprocess bridge inside a Tauri desktop shell. The goal is to turn plain-language intent into reliable FFmpeg plans without ever sending a video byte to the cloud. It is also a portfolio piece for work on agent runtimes, tool-use, guardrails, and offline-first AI systems.
+
 ## Why this overhaul now
 
 - 100% native: no browser build, no WASM FFmpeg, no WebLLM — the app is the Tauri shell and a native subprocess bridge only. (WASM era is recorded at tag `v0.0.0-pwa-milestone`.)
@@ -60,7 +64,7 @@ No silent updates; you always see what will be installed, and you can install la
 
 ## How it works
 
-The home is one drop surface — no tabs. Drop **one video** (smallest sensible encode) or **a folder / several videos** (folder Check-Up, then one pass, mirrored into `pixel-pressed-<timestamp>/`). Goal chips — Smallest file · Good enough quality · Social 1080p · Keep it crisp — pre-pick the intent in plain words.
+The home is one drop surface — no tabs. Drop **one video** (smallest sensible encode) or **a folder / several videos** (folder Check-Up, then one pass, mirrored into `pixel-pressed/`). Goal chips — Smallest file · Good enough quality · Social 1080p · Keep it crisp — pre-pick the intent in plain words.
 
 1. Drop a video → native `ffprobe` reads metadata from the file's headers in milliseconds — even for 10 GB files (huge files encode straight from the untouched source path; no in-memory copy).
 2. The deterministic rule engine (default; always available) picks the codec/CRF; explicit tokens in your intent (keep the .mkv, strip audio, keep only English subs, trim 0:30–1:00, strip metadata) are honored as hard constraints over whatever the AI proposes. An optional local LLM (downloaded if you choose) fills in the rest from your plain-language intent.
