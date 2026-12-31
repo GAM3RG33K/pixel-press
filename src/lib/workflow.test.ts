@@ -39,9 +39,19 @@ describe('workflow planner', () => {
     expect(plan.ruleSource).toBeDefined();
   });
 
-  it('buildWorkbenchVariants emits an mp4 + webm variant', () => {
+  it('buildWorkbenchVariants defaults to a single universal mp4', () => {
     const plan = buildVariantPlan('', meta({}));
     const set = buildWorkbenchVariants(plan, meta({}).fileSize, meta({}), 'out');
+    expect(set.variants).toHaveLength(1);
+    expect(set.variants[0]?.container).toBe('mp4');
+    expect(set.variants[0]?.codec).toBe('h264');
+  });
+
+  it('buildWorkbenchVariants emits mp4 + webm when both are asked for', () => {
+    const plan = buildVariantPlan('', meta({}));
+    const byIntent = buildWorkbenchVariants(plan, meta({}).fileSize, meta({}), 'out', 'mp4 and webm please');
+    expect(byIntent.variants.map((v) => v.container)).toEqual(['mp4', 'webm']);
+    const set = buildWorkbenchVariants(plan, meta({}).fileSize, meta({}), 'out', undefined, undefined, 'both');
     expect(set.variants.length).toBe(2);
     expect(set.variants[0]?.container).toBe('mp4');
     expect(set.variants[1]?.container).toBe('webm');
@@ -128,10 +138,11 @@ describe('buildWorkbenchVariants — explicit advanced hands pin the output', ()
     expect(set.variants[0]?.crf).toBe(42);
   });
 
-  it('untouched h264 + generic intent keeps the dual default', () => {
+  it('untouched h264 + generic intent emits one mp4', () => {
     const plan = buildVariantPlan('', meta({}));
     const recipe = { ...plan, outputContainer: 'auto' as const, audioHandling: 'copy' as const, subtitleHandling: { mode: 'copy' as const }, stripMetadata: false, faststart: true };
     const set = buildWorkbenchVariants(plan, meta({}).fileSize, meta({}), 'out', 'hero background video', recipe);
-    expect(set.variants).toHaveLength(2);
+    expect(set.variants).toHaveLength(1);
+    expect(set.variants[0]?.container).toBe('mp4');
   });
 });

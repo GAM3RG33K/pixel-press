@@ -40,6 +40,7 @@ import {
   PRESETS,
   buildVariantPlan,
   buildWorkbenchVariants,
+  type VariantSelection,
 } from "@/lib/workflow";
 import { resolveRecipe, type ResolvedRecipeResult } from "@/lib/ai/plan";
 import { PlanReview } from "@/components/plan-review";
@@ -106,6 +107,8 @@ export function CompressView({
   /** Mirrors sourcePathRef for rendering (preview + save location). */
   const [sourcePath, setSourcePath] = useState<string | null>(null);
   const [qualityTier, setQualityTier] = useState<QualityTier>("balanced");
+  /** Format row choice for automatic container ("mp4" or "both"); undefined = let the plan decide. */
+  const [variantSelection, setVariantSelection] = useState<VariantSelection | undefined>(undefined);
 
   const currentPlan = useMemo(() => buildVariantPlan(intentText, metadata), [intentText, metadata]);
   const aiMode = useAiMode();
@@ -232,9 +235,9 @@ export function CompressView({
 
   const variantSet = useMemo(() => {
     if (!metadata) return null;
-    const set = buildWorkbenchVariants(resolvedPlan, metadata.fileSize, metadata, "optimized", intentText, resolvedRecipe);
+    const set = buildWorkbenchVariants(resolvedPlan, metadata.fileSize, metadata, "optimized", intentText, resolvedRecipe, variantSelection);
     return { ...set, variants: applyQualityTier(set.variants, qualityTier, metadata.fileSize) };
-  }, [resolvedPlan, metadata, intentText, resolvedRecipe, qualityTier]);
+  }, [resolvedPlan, metadata, intentText, resolvedRecipe, qualityTier, variantSelection]);
 
   // Native builds get capabilities from the downloaded ffmpeg directly.
   useEffect(() => {
@@ -405,7 +408,7 @@ export function CompressView({
     }
 
     const variantsToEncode = applyQualityTier(
-      buildWorkbenchVariants(resolved.plan, metadata.fileSize, metadata, "optimized", intentText, recipe).variants,
+      buildWorkbenchVariants(resolved.plan, metadata.fileSize, metadata, "optimized", intentText, recipe, variantSelection).variants,
       qualityTier,
       metadata.fileSize,
     );
@@ -554,7 +557,7 @@ export function CompressView({
       setError(normalized.message);
       setStatus("error");
     }
-  }, [file, metadata, aiMode, override, recipeResult, intentText, qualityTier]);
+  }, [file, metadata, aiMode, override, recipeResult, intentText, qualityTier, variantSelection]);
 
   const download = useCallback((output: OutputFile) => {
     // Native: the encoded file is already on disk — reveal it instead of copying into memory.
@@ -682,25 +685,24 @@ export function CompressView({
   const variants = variantSet?.variants ?? [];
   const estimateBytes = variants[0]?.estimatedSizeBytes ?? 0;
 
-  type FormatId = "auto" | "mp4-h264" | "webm-vp9" | "mp4-h265";
+  type FormatId = "both" | "mp4-h264" | "webm-vp9" | "mp4-h265";
   const formatValue: FormatId =
-    variants.length > 1 ? "auto"
+    variants.length > 1 ? "both"
     : variants[0]?.container === "webm" ? "webm-vp9"
     : variants[0]?.codec === "h265" ? "mp4-h265"
     : "mp4-h264";
   const formatOptions: { id: FormatId; label: string }[] = [
-    { id: "auto", label: variants.length > 1 ? "MP4 + WebM" : "Automatic" },
     { id: "mp4-h264", label: "MP4 · H.264" },
     { id: "webm-vp9", label: "WebM · VP9" },
+    { id: "both", label: "MP4 + WebM" },
     ...(capabilities?.libx265 || formatValue === "mp4-h265" ? [{ id: "mp4-h265" as const, label: "MP4 · H.265" }] : []),
   ];
   const setFormat = (next: FormatId) => {
-    const base = recipeResult?.recipe ?? resolvedRecipe;
+    setVariantSelection(next === "both" ? "both" : next === "mp4-h264" ? "mp4" : undefined);
     const patch: Partial<EncodeRecipe> =
-      next === "auto" ? { outputContainer: "auto", targetCodec: base.targetCodec }
-      : next === "webm-vp9" ? { outputContainer: "webm", targetCodec: "vp9" }
+      next === "webm-vp9" ? { outputContainer: "webm", targetCodec: "vp9" }
       : next === "mp4-h265" ? { outputContainer: "mp4", targetCodec: "h265" }
-      : { outputContainer: "mp4", targetCodec: "h264" };
+      : { outputContainer: "auto", targetCodec: "h264" };
     setOverride({
       recipe: { ...resolvedRecipe, ...patch },
       sources: { ...resolvedSources, outputContainer: "you", targetCodec: "you" },
@@ -750,6 +752,7 @@ export function CompressView({
     setError(null);
     setFallbackNotice(null);
     setQualityTier("balanced");
+    setVariantSelection(undefined);
     setStatus("idle");
   };
 

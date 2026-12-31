@@ -118,7 +118,8 @@ export type VariantSelection = "mp4" | "webm" | "both";
  * Decides which variants to emit from the intent text + plan codec.
  *  - intent/plan points at WebM/VP9 (and not MP4) → webm only
  *  - intent/plan points at MP4/H.264/H.265 (and not WebM) → mp4 only
- *  - anything else (no clear signal, or both mentioned) → both
+ *  - both mentioned → both
+ *  - no clear signal → one universal MP4
  */
 export function selectVariants(plan: CompressionPlan, intent?: string): VariantSelection {
   const text = (intent ?? "").toLowerCase();
@@ -127,13 +128,15 @@ export function selectVariants(plan: CompressionPlan, intent?: string): VariantS
   if (plan.targetCodec === "vp9" && !mp4Signal) return "webm";
   if (webmSignal && !mp4Signal) return "webm";
   if (mp4Signal && !webmSignal) return "mp4";
-  return "both";
+  if (mp4Signal && webmSignal) return "both";
+  return "mp4";
 }
 
 /**
  * Builds the user-facing variant set (MP4 fallback + WebM) from the rule engine
  * output. Emits MP4 and/or WebM depending on the intent + plan codec —
- * see {@link selectVariants}. Falls back to both when there is no clear signal.
+ * see {@link selectVariants}. Defaults to a single universal MP4; pass
+ * `selection` to request an explicit set (e.g. "both").
  */
 export function buildWorkbenchVariants(
   plan: CompressionPlan,
@@ -142,6 +145,7 @@ export function buildWorkbenchVariants(
   baseName: string,
   intent?: string,
   recipe?: EncodeRecipe,
+  selection?: VariantSelection,
 ): VariantSet {
   const scale = recipe?.targetScale ?? plan.targetScale;
   const stripAudio = recipe
@@ -217,6 +221,9 @@ export function buildWorkbenchVariants(
     );
   }
 
+  // Explicit "both" (Format row) wins over the single-output shortcuts below.
+  if (selection === "both") return { baseName, variants };
+
   // 'auto' with decisive hands on the quality knobs — honor them exactly,
   // don't silently reinterpret as a dual output with shifted CRFs:
   //   VP9/AV1 codec   → single WebM
@@ -234,11 +241,11 @@ export function buildWorkbenchVariants(
     }
   }
 
-  const selection = selectVariants(plan, intent);
+  const chosen = selection ?? selectVariants(plan, intent);
   const filtered =
-    selection === "both"
+    chosen === "both"
       ? variants
-      : variants.filter((v) => (selection === "webm" ? v.container === "webm" : v.container === "mp4"));
+      : variants.filter((v) => (chosen === "webm" ? v.container === "webm" : v.container === "mp4"));
 
   return { baseName, variants: filtered };
 }
