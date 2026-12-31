@@ -3,7 +3,7 @@ import { useState, useReducer, useEffect } from "react";
 import { useSyncExternalStore } from "react";
 import {
   Loader2,
-  ChevronUp,
+  X,
   Trash2,
   CheckCircle2,
   AlertCircle,
@@ -135,12 +135,9 @@ export function TasksTray({ onNavigate }: { onNavigate?: (tab: "compress" | "com
   if (tasks.length === 0) return null;
 
   return (
-    <div
-      aria-label="Tasks in progress"
-      className="fixed bottom-4 left-1/2 z-40 w-[min(420px,calc(100vw-2rem))] -translate-x-1/2"
-    >
+    <div aria-label="Tasks" className="relative">
       {expanded ? (
-        <div id="tasks-tray-panel" className="overflow-hidden rounded-2xl border border-press-paper-edge bg-press-paper shadow-[0_8px_32px_oklch(0_0_0/0.45)]">
+        <div id="tasks-tray-panel" className="absolute right-0 top-9 z-50 w-[min(380px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-press-paper-edge bg-press-paper shadow-[0_8px_32px_oklch(0_0_0/0.45)]">
           <div className="flex items-center justify-between border-b border-border/60 px-3 py-2">
             <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
               <span className="sr-only" aria-live="polite">{active.length} task(s) running</span>
@@ -150,9 +147,9 @@ export function TasksTray({ onNavigate }: { onNavigate?: (tab: "compress" | "com
               type="button"
               onClick={() => setExpanded(false)}
               className="rounded-md p-1 text-muted-foreground hover:text-foreground"
-              aria-label="Collapse"
+              aria-label="Close tasks"
             >
-              <ChevronUp className="size-4" aria-hidden />
+              <X className="size-4" aria-hidden />
             </button>
           </div>
           <ul className="max-h-64 overflow-y-auto">
@@ -173,23 +170,24 @@ export function TasksTray({ onNavigate }: { onNavigate?: (tab: "compress" | "com
             ) : null}
           </ul>
         </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex w-full items-center justify-center gap-2 rounded-full border border-press-paper-edge bg-press-paper px-4 py-2.5 shadow-[0_8px_32px_oklch(0_0_0/0.45)] transition-colors hover:border-primary/60"
-          aria-expanded={expanded}
-          aria-controls="tasks-tray-panel"
-        >
+      ) : null}
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        aria-expanded={expanded}
+        aria-controls="tasks-tray-panel"
+        title="Tasks"
+      >
+        {active.length > 0 ? (
           <Loader2 className="size-4 animate-spin text-primary" aria-hidden />
-          <span className="text-xs font-medium">
-            {active.length === 0
-              ? `${tasks.length} finished`
-              : `${active.length} ${active.length === 1 ? "task" : "tasks"} running`}
-          </span>
-          <ChevronUp className="size-4 text-muted-foreground" aria-hidden />
-        </button>
-      )}
+        ) : (
+          <CheckCircle2 className="size-4 text-success" aria-hidden />
+        )}
+        <span className="text-xs font-medium tabular-nums">
+          {active.length === 0 ? `${tasks.length} done` : `${active.length} running`}
+        </span>
+      </button>
     </div>
   );
 }

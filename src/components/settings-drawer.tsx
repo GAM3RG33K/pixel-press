@@ -39,11 +39,11 @@ export function SettingsDrawer() {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-controls="settings-drawer"
-        className="inline-flex items-center gap-1.5 rounded-md border border-press-paper-edge bg-press-paper px-2.5 py-1.5 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-        title="Settings — engine diagnostics & cache"
+        aria-label="Settings"
+        className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        title="Settings"
       >
-        <Settings className="size-3.5" aria-hidden />
-        <span className="hidden sm:inline">Settings</span>
+        <Settings className="size-4" aria-hidden />
       </button>
 
       {open

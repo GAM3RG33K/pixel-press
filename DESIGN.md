@@ -1,25 +1,27 @@
 ---
 name: pixel-press
-description: Local-first video compression desktop app — "The Workbench": quiet, airy, measured.
+description: Local-first video compression desktop app — "Studio": media first, one inspector, native chrome.
 colors:
-  primary: oklch(0.72 0.19 300)
-  primary-deep: oklch(0.72 0.19 300) # plate accent; hover lift toward oklch(0.78 0.19 300)
-  background: oklch(0.16 0.012 275)
-  card: oklch(0.2 0.014 275)
-  popover: oklch(0.2 0.014 275)
-  secondary: oklch(0.27 0.02 275)
-  muted: oklch(0.26 0.018 275)
-  accent: oklch(0.3 0.03 300)
-  foreground: oklch(0.97 0.004 275)
-  muted-foreground: oklch(0.72 0.02 275)
-  border: oklch(0.32 0.02 275)
-  input: oklch(0.32 0.02 275)
-  ring: oklch(0.72 0.19 300)
-  success: oklch(0.72 0.16 155)
-  warning: oklch(0.8 0.16 85)
-  info: oklch(0.72 0.14 235)
-  destructive: oklch(0.62 0.22 25)
-  primary-foreground: oklch(0.18 0.02 300)
+  primary: oklch(0.76 0.135 298)
+  background: oklch(0.185 0.005 285)
+  titlebar: oklch(0.215 0.006 285)
+  stage: oklch(0.165 0.005 285)
+  inspector: oklch(0.225 0.006 285)
+  card: oklch(0.225 0.006 285)
+  popover: oklch(0.24 0.006 285)
+  secondary: oklch(0.29 0.007 285)
+  muted: oklch(0.27 0.006 285)
+  accent: oklch(0.3 0.008 285)
+  foreground: oklch(0.96 0.003 285)
+  muted-foreground: oklch(0.72 0.01 285)
+  border: oklch(0.31 0.006 285)
+  input: oklch(0.33 0.006 285)
+  ring: oklch(0.76 0.135 298)
+  success: oklch(0.76 0.14 160)
+  warning: oklch(0.82 0.14 85)
+  info: oklch(0.75 0.11 240)
+  destructive: oklch(0.66 0.19 25)
+  primary-foreground: oklch(0.2 0.03 298)
 typography:
   display:
     fontFamily: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif
@@ -104,21 +106,21 @@ components:
 
 ## Overview
 
-"The Workbench" — a quiet, airy engineering bench for video compression. Tools laid out, no spectacle: the encode is the show, the UI is just the bench. Dark, near-black surfaces with one violet signature (`#8B5CF6`-family, carried by the Halftone Press mark — a shrinking dot field resolving into a violet plate). Comfortable density, generous targets, restrained motion. Everything local; nothing uploads.
+"Studio" — a media-first Mac workspace. The video fills the stage on the left; one inspector on the right holds every decision, top to bottom: quality, estimated size, format/size/audio/save location, advanced settings, then the primary action pinned at the bottom. Graphite neutrals with one lavender accent. Native window chrome: a unified overlay titlebar on macOS with traffic lights inset, the app name centred, and utility icons (tasks, diagnostics, shortcuts, settings) on the right. Everything local; nothing uploads.
 
 Shipped typeface is **Schibsted Grotesk** (variable, self-hosted via `@fontsource-variable/schibsted-grotesk`); JetBrains Mono (variable, self-hosted) for mono. Never via CDN.
 
 ## Colors
 
-Dark-only system, `color-scheme: dark`. All values are OKLCH, defined once in `src/index.css` (`:root` + `@theme inline` for Tailwind v4).
+Dark-only for now (`color-scheme: dark`); a light appearance is planned. All values are OKLCH, defined once in `src/index.css` (`:root` + `@theme inline` for Tailwind v4).
 
-- **Primary (`--primary`, oklch(0.72 0.19 300))** — interactions, focus rings, the recommended path. Used for CTAs (Compress now), active tab, progress fill, and the press plate.
-- **Surfaces** — `background` (near-black violet, `oklch(0.16 0.012 275)`), `card`/`popover` (`oklch(0.2 0.014 275)`), `secondary`/`muted`/`accent` for controls and hovers.
-- **Foreground/muted** — `foreground` near-white; `muted-foreground` `oklch(0.72 0.02 275)` for captions (meets 4.5:1 on card).
-- **Semantic** — `success`, `warning`, `info`, `destructive` used sparingly, always with text, never color-only.
-- Selection highlight and primary-tinted gradients derive from `--primary` via `color-mix`; no invented hues.
+- **Primary (`--primary`, oklch(0.76 0.135 298))** — lavender. The single primary button per view (Compress copy, Show in Finder), focus rings, progress fill, the active drop state.
+- **Window surfaces** — `titlebar` (chrome strip), `stage` (darkest; behind media so the video reads first), `inspector` (one step lighter; settings pane), `background` (home and secondary flows).
+- **Controls** — `secondary` for segmented-control tracks and secondary buttons, `accent` for the selected segment and hovers. `press-paper` remains as the raised-card tone for drawers, popovers and legacy cards.
+- **Foreground/muted** — `foreground` near-white; `muted-foreground` for labels and captions (meets 4.5:1 on `inspector`).
+- **Semantic** — `success`, `warning`, `info`, `destructive` used sparingly, always with text, never colour-only.
 
-Do not add second accents. Do not put gradients behind headings.
+No second accent, no gradients behind content, no glow shadows.
 
 ## Typography
 
@@ -132,11 +134,13 @@ Display/hero tokens added for the revamp: `--text-display` (3.25rem, -0.035em) a
 
 ## Layout
 
-- **Container**: `max-w-6xl` app frame; header 56px sticky; single-column workbench per tab, two-column detail at `lg:` (workbench + 320px aside).
-- **Grid**: 12px base rhythm; 4px spacing scale tokens (xs 4 / sm 8 / md 16 / lg 24 / xl 32).
-- **Comfortable density**: 44px minimum interactive targets; generous padding; scroll only the queue/table regions, never the page chrome.
-- **Header**: brand left (mark + wordmark), status pill + Settings button (gear icon) right; tabs as a segmented row below.
-- **Tasks tray**: fixed bottom-center pill `z-40`, `backdrop-blur`; state visible only while ≥1 job is running. Collapsed: spinner + "N task(s) running" + chevron toggle; expanded: scrollable popover with icon + label + stage/% + elapsed + cancel. Click row → jump to the owning workbench.
+- **Window**: full-height app (`h-dvh`), no page scroll. Titlebar 44px, drag region; on macOS a 72px left inset clears the traffic lights.
+- **Home**: one full-window dashed drop target. Headline, one-line reassurance, `Choose videos…` (primary) and `Choose folder…` (secondary). Supported formats sit at the bottom.
+- **Studio (single file)**: two columns — stage `minmax(0,1fr)` and inspector 340px (380px at `xl`). Stage: back chevron, filename, `W × H · fps · duration`, then the preview filling the rest. Inspector scrolls; its action footer does not.
+- **Inspector order**: title → quality segmented control (Smaller · Balanced · Sharper) → estimated size range + original size → setting rows (Format, Size, Audio, Save to) → Advanced settings disclosure (goal, plan review, presets, encoder list) → pinned primary action. During encode the footer becomes progress + ETA + Cancel. After encode the inspector becomes the result: savings headline, each copy with Show in Finder, "Your original is unchanged", a More disclosure (markup, three-level trial, technical details), then Show in Finder / Adjust settings / Another video.
+- **Preview**: native `<video>` controls. After encode an Original | Compressed switch overlays the top-left and keeps the playhead. Formats the webview can't decode show a quiet placeholder; compression is unaffected.
+- **Titlebar utilities**: tasks button (spinner while running, check + count when done) opens a popover below it; diagnostics log and shortcuts likewise. Nothing floats over content.
+- **Grid**: 4px spacing scale; 24px pane padding.
 - **Settings drawer** (right side, `z-50`, 420px max): sidebar with Engine | Cache | Updates | Backup sections. Engine = diagnostics + Local AI card; Cache = live `$APPDATA/cache` usage, per-part breakdown, "Clear cache" with `window.confirm`; Updates = current version + flavor, check button, release notes + per-asset download (opens to `~/Downloads`); Backup = export/import the whole app config as one versioned JSON (`pixel-press-config.json`, `schemaVersion: 1` — presets + AI/engine prefs + advanced-mode flag; no model weights/logs/paths; import collision-renames presets, previews the diff before applying).
 - **Marquee**: overflow-aware filename wrapper — duplicates content and cycles `translateX` only when it overflows; pauses on `:hover`/`:focus-within`; `prefers-reduced-motion` falls back to ellipsis; siblings never shrink (`min-w-0`).
 - Settings/utility screens follow the same card layout: one card per concern, label above control.
@@ -153,7 +157,7 @@ Flat + tonal layering, not shadows:
 ## Shapes
 
 - Radius: `sm 8px` (inputs, chips' inner), `md 10px` (buttons, inputs default), `lg 12px` (cards), `xl 16px` (drop zone, hero), `full` (chips/badges).
-- Form language: softly rounded rectangles; no sharp 90° corners anywhere; no circular buttons except the diagnostics FAB.
+- Form language: softly rounded rectangles; no sharp 90° corners anywhere; no circular buttons.
 - Borders: 1px `border`; dashed only for the drop zone.
 - Icons: lucide, `size-4`/`5`, `aria-hidden`; never multicolor.
 
@@ -161,7 +165,10 @@ Flat + tonal layering, not shadows:
 
 - **button-primary** — solid `primary`, `primary-foreground` text, `md` radius; hover lifts lightness slightly (`color-mix` toward white 6%); disabled at 40% opacity; loading state shows spinner inline.
 - **button-outline** — transparent with `border`; hover raises `muted`; used for secondary actions (Copy, Download all).
-- **tasks-tray** — bottom-center fixed pill/popover; shown only when ≥1 job is running; `role="status"`/`aria-live="polite"`; expandable rows with `max-h-64` scroll.
+- **tasks-tray** — titlebar button + popover anchored below it; hidden when there are no tasks; `aria-live="polite"` count; rows with `max-h-64` scroll.
+- **segmented** — `secondary` track, selected segment `accent` with a hairline highlight; `role="radiogroup"`; 32px tall.
+- **setting-row** — label left (`muted-foreground`), compact native `<select>` right with an up/down chevron; read-only rows show plain text.
+- **disclosure** — native `<details>` with a rotating chevron; used for Advanced settings and More.
 - **marquee** — overflow-aware inline animation for filenames; `prefers-reduced-motion` → static ellipsis; sibling text always reserves width.
 - **button-ghost** — borderless text/icon button; danger variant for Clear/Remove.
 - **card** — `card` surface, 1px `border`, `lg` radius, 16px padding; the universal container.
@@ -172,7 +179,7 @@ Flat + tonal layering, not shadows:
 
 - **progressbar** — 8px track (`secondary`), `primary` fill with 300ms width transitions; per-variant and overall variants; percent in mono.
 - **input** — `background` fill (not card), `border` stroke, `md` radius; focus ring `ring` at 2px; mono for CRF/paths inputs.
-- **StatusPill / Engine badges / local-AI status card** — `info`/`success`/`warning` tints at low alpha backgrounds with solid borders; never text-in-color alone.
+- **Engine badges / local-AI status card** — `info`/`success`/`warning` tints at low alpha backgrounds with solid borders; never text-in-color alone.
 
 ## Do's and Don'ts
 
@@ -181,7 +188,7 @@ Flat + tonal layering, not shadows:
 - Keep one accent (`primary`) in every view; let semantic colors wait their turn.
 - Mono for anything machine-made: filenames, CRF, ffmpeg output, paths.
 - Respect `prefers-reduced-motion` (already in `index.css`) and never animate layout properties.
-- Keep `Download` as the primary CTA on results; keep `Compress now` visually identical across Compress/Optimize/Compare flows.
+- One primary button per view: `Compress copy` before encode, `Show in Finder` after.
 - 4.5:1 contrast minimum; test against `card`, not `background`.
 - Self-host every font (`@fontsource-variable/*`); zero CDN fonts.
 
@@ -189,7 +196,8 @@ Flat + tonal layering, not shadows:
 
 - No glassmorphism, no backdrop-filter decoration, no gradient text, no glow shadows, no neon.
 - No second brand accent; no rainbow charts (Compare table stays mono + one success green for savings).
-- Don't bury the workbench CTAs (they sit in the main column next to the file, never in the scroll-away sidebar).
+- Don't let the primary action scroll away — it stays pinned at the bottom of the inspector.
+- Don't float buttons or pills over content; window utilities live in the titlebar.
 - Don't add loading spinners without an accessible label (`aria-busy`, `role="status"` on progress).
 - Don't claim cloud features, accounts, uploads, or "AI-powered compression" in copy — the product is local-only; AI is optional, local, and off by default.
 - Don't use other people's icons sets mixed with lucide.

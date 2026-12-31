@@ -227,6 +227,10 @@ export function installDevBridge(): void {
         }));
       case "pick_folder":
         return "/stub/Movies";
+      case "pick_videos":
+        return ["/stub/Movies/Sunset ridge.mp4"];
+      case "allow_file_path":
+        return true;
       case "read_file_text":
         return "";
       case "check_for_llm_at":

@@ -39,17 +39,17 @@ test("local encode: probe runs with zero file-metadata in network traffic", asyn
   });
 
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Choose videos…" })).toBeVisible();
 
   // Route into the single-file flow via the keyboard map, then inject the clip.
   await page.keyboard.press("1");
-  await expect(page.getByRole("heading", { name: "Smart Compress" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Compress a video" })).toBeVisible();
 
   // Inject the generated clip into the hidden file input
   await page.setInputFiles("#file-input", srcPath);
 
-  // The probe completes asynchronously; wait for Compress now to enable.
-  const compressButton = page.getByRole("button", { name: /Compress now/i });
+  // The probe completes asynchronously; wait for the compress button to enable.
+  const compressButton = page.getByRole("button", { name: /^Compress (copy|\d copies)$/ });
   await expect(compressButton).toBeEnabled({ timeout: 30_000 });
 
   for (const body of outboundBodies) {

@@ -61,12 +61,12 @@ export function DiagnosticsFab() {
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-2">
+    <div className="relative">
       {open ? (
         <div
           role="dialog"
           aria-label="Diagnostics"
-          className="flex w-[min(480px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-press-paper-edge bg-press-paper shadow-2xl"
+          className="absolute right-0 top-9 z-50 flex w-[min(480px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-press-paper-edge bg-press-paper shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2.5">
             <div className="flex items-center gap-2 text-sm font-medium">
@@ -121,9 +121,11 @@ export function DiagnosticsFab() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label={open ? "Close diagnostics" : "Open diagnostics"}
-        className="group flex size-11 items-center justify-center rounded-full border border-press-paper-edge bg-press-paper shadow-[0_8px_32px_oklch(0_0_0/0.45)] transition-colors hover:border-primary/50"
+        aria-expanded={open}
+        title="Diagnostics log"
+        className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
-        <Terminal className="size-5 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden />
+        <Terminal className="size-4" aria-hidden />
       </button>
     </div>
   );

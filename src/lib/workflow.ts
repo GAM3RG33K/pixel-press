@@ -165,7 +165,8 @@ export function buildWorkbenchVariants(
       label: "High-Efficiency WebM (VP9)",
       container: "webm",
       codec: "vp9",
-      requestedCodec: plan.targetCodec,
+      // The WebM leg is VP9 by design — not a fallback from the plan codec.
+      requestedCodec: "vp9",
       crf: Math.min(46, Math.max(30, plan.crf + 10)),
       targetScale: scale,
       stripAudio,

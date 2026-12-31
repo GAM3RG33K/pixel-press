@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   ArrowDownToLine,
-  ArrowLeft,
+  ChevronLeft,
+  CircleCheck,
+  FileVideo,
   FolderOpen,
   CheckCircle2,
-  ChevronDown,
   Clipboard,
-  FileAudio,
-  FileVideo,
   Loader2,
   Info,
-  Play,
-  Trash2,
-  XCircle,
   Zap,
 } from "lucide-react";
 import type { EncoderCapabilities, VideoMetadata } from "@/types/media";
 import { Button } from "@/components/ui/button";
 import { DropZone } from "@/components/DropZone";
 import { StageCard } from "@/components/stage-card";
+import { MediaPreview, type PreviewSource } from "@/features/compress/studio/MediaPreview";
+import { Disclosure, InfoRow, Segmented, SettingRow } from "@/features/compress/studio/controls";
+import { QUALITY_TIERS, applyQualityTier, type QualityTier } from "@/lib/quality-tier";
 import { Marquee } from "@/components/marquee";
 import {
   nativeStageInput,
@@ -40,7 +40,6 @@ import {
   PRESETS,
   buildVariantPlan,
   buildWorkbenchVariants,
-  estimateSizeBytes,
 } from "@/lib/workflow";
 import { resolveRecipe, type ResolvedRecipeResult } from "@/lib/ai/plan";
 import { PlanReview } from "@/components/plan-review";
@@ -53,8 +52,7 @@ import { useAiMode } from "@/lib/ai/use-ai-mode";
 import { registerTask, updateTask, completeTask, failTask, cancelTask } from "@/lib/tasks/registry";
 import { fetchSampleClip } from "@/lib/sample";
 import { diag, captureError } from "@/lib/diagnostics";
-import { cn } from "@/lib/utils";
-import { etaFromProgress, formatRemaining } from "@/lib/format";
+import { etaFromProgress, formatBytes, formatRemaining } from "@/lib/format";
 import { logBeforeAfter } from "@/lib/compare-log";
 import { CompressionStat } from "@/components/compression-stat";
 
@@ -72,15 +70,10 @@ interface OutputFile {
 export function CompressView({
   initialFile,
   onBack,
-  intentSeed,
-  intentNonce = 0,
 }: {
   /** Routed from the press home: drop 1 file → single flow, pre-loaded here. */
   initialFile?: { file: File; path?: string; sizeBytes?: number } | null;
   onBack?: () => void;
-  /** Plain-language goal picked on the home (applied to the intent bar). */
-  intentSeed?: string;
-  intentNonce?: number;
 } = {}) {
   const [file, setFile] = useState<File | null>(null);
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
@@ -98,8 +91,7 @@ export function CompressView({
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [stageProgress, setStageProgress] = useState<import("@/components/stage-card").StageProgressState | null>(null);
-  /** Post-encode "Try 3 quality levels" trial (replaces the old Compare tab). */
-  const [showQualityTrials, setShowQualityTrials] = useState(false);
+  /** Post-encode "Try 3 quality levels" trial. */
   const [qualityTrials, setQualityTrials] = useState<{
     status: "idle" | "running" | "done" | "error";
     levels: { crf: number; bytes: number; fileName: string; blob?: Blob; path?: string }[];
@@ -111,15 +103,9 @@ export function CompressView({
   const sourcePathRef = useRef<string | null>(null);
   const sourceSizeRef = useRef<number | null>(null);
 
-  // Goal chip picked on the home → seed the intent bar.
-  const intentNonceRef = useRef(0);
-  useEffect(() => {
-    if (!intentSeed) return;
-    if (intentNonceRef.current === intentNonce) return;
-    intentNonceRef.current = intentNonce;
-    setIntentText(intentSeed);
-    setActivePresetId(null);
-  }, [intentSeed, intentNonce]);
+  /** Mirrors sourcePathRef for rendering (preview + save location). */
+  const [sourcePath, setSourcePath] = useState<string | null>(null);
+  const [qualityTier, setQualityTier] = useState<QualityTier>("balanced");
 
   const currentPlan = useMemo(() => buildVariantPlan(intentText, metadata), [intentText, metadata]);
   const aiMode = useAiMode();
@@ -246,8 +232,9 @@ export function CompressView({
 
   const variantSet = useMemo(() => {
     if (!metadata) return null;
-    return buildWorkbenchVariants(resolvedPlan, metadata.fileSize, metadata, "optimized", intentText, resolvedRecipe);
-  }, [resolvedPlan, metadata, intentText, resolvedRecipe]);
+    const set = buildWorkbenchVariants(resolvedPlan, metadata.fileSize, metadata, "optimized", intentText, resolvedRecipe);
+    return { ...set, variants: applyQualityTier(set.variants, qualityTier, metadata.fileSize) };
+  }, [resolvedPlan, metadata, intentText, resolvedRecipe, qualityTier]);
 
   // Native builds get capabilities from the downloaded ffmpeg directly.
   useEffect(() => {
@@ -281,6 +268,7 @@ export function CompressView({
     abortRef.current = new AbortController();
     setFile(incoming);
     sourcePathRef.current = null;
+    setSourcePath(null);
     sourceSizeRef.current = null;
     setOutputs([]);
     setError(null);
@@ -301,6 +289,7 @@ export function CompressView({
         if (path) {
           // Native drop: probe the real path directly — no copy, source untouched.
           sourcePathRef.current = path;
+          setSourcePath(path);
           sourceSizeRef.current = effectiveSize;
           metadataResult = await nativeProbePath(path, incoming.name, effectiveSize);
           setStageProgress(null);
@@ -415,7 +404,11 @@ export function CompressView({
       );
     }
 
-    const variantsToEncode = buildWorkbenchVariants(resolved.plan, metadata.fileSize, metadata, "optimized", intentText, recipe).variants;
+    const variantsToEncode = applyQualityTier(
+      buildWorkbenchVariants(resolved.plan, metadata.fileSize, metadata, "optimized", intentText, recipe).variants,
+      qualityTier,
+      metadata.fileSize,
+    );
       let taskId: string | null = null;
     try {
       const encoded: OutputFile[] = [];
@@ -518,6 +511,10 @@ export function CompressView({
         });
         completeTask(currentTaskId);
         setProgress(0);
+        // Let the webview preview the new copy (single-file scope grant).
+        void import("@tauri-apps/api/core")
+          .then((m) => m.invoke("allow_file_path", { path: outPath }))
+          .catch(() => undefined);
 
         diag.info('compress', `variant encoded: ${variant.label}`, {
           bytes: encodedResult.sizeBytes,
@@ -557,7 +554,7 @@ export function CompressView({
       setError(normalized.message);
       setStatus("error");
     }
-  }, [file, metadata, aiMode, override, recipeResult, intentText]);
+  }, [file, metadata, aiMode, override, recipeResult, intentText, qualityTier]);
 
   const download = useCallback((output: OutputFile) => {
     // Native: the encoded file is already on disk — reveal it instead of copying into memory.
@@ -655,402 +652,489 @@ export function CompressView({
   }, [file, metadata, resolvedRecipe]);
 
 
-  return (
-    <section aria-labelledby="compress-view" className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <div className="flex flex-col gap-4">
+  // ── Studio view model ────────────────────────────────────────────────────
+  const sourceBytes = sourceSizeRef.current || metadata?.fileSize || file?.size || 0;
+  const busy = status === "encoding" || status === "probing";
+
+  const [originalUrl, setOriginalUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file) {
+      setOriginalUrl(null);
+      return;
+    }
+    if (sourcePath) {
+      setOriginalUrl(convertFileSrc(sourcePath));
+      return;
+    }
+    if (file.size > 0) {
+      const url = URL.createObjectURL(file);
+      setOriginalUrl(url);
+      return () => URL.revokeObjectURL(url);
+    }
+    setOriginalUrl(null);
+  }, [file, sourcePath]);
+
+  const originalPreview: PreviewSource | null = originalUrl ? { src: originalUrl, label: "Original" } : null;
+  const previewOutput = outputs.find((o) => o.path && (o.container === "mp4" || o.container === "mov" || o.container === "webm"));
+  const compressedPreview: PreviewSource | null =
+    status === "done" && previewOutput?.path ? { src: convertFileSrc(previewOutput.path), label: "Compressed" } : null;
+
+  const variants = variantSet?.variants ?? [];
+  const estimateBytes = variants[0]?.estimatedSizeBytes ?? 0;
+
+  type FormatId = "auto" | "mp4-h264" | "webm-vp9" | "mp4-h265";
+  const formatValue: FormatId =
+    variants.length > 1 ? "auto"
+    : variants[0]?.container === "webm" ? "webm-vp9"
+    : variants[0]?.codec === "h265" ? "mp4-h265"
+    : "mp4-h264";
+  const formatOptions: { id: FormatId; label: string }[] = [
+    { id: "auto", label: variants.length > 1 ? "MP4 + WebM" : "Automatic" },
+    { id: "mp4-h264", label: "MP4 · H.264" },
+    { id: "webm-vp9", label: "WebM · VP9" },
+    ...(capabilities?.libx265 || formatValue === "mp4-h265" ? [{ id: "mp4-h265" as const, label: "MP4 · H.265" }] : []),
+  ];
+  const setFormat = (next: FormatId) => {
+    const base = recipeResult?.recipe ?? resolvedRecipe;
+    const patch: Partial<EncodeRecipe> =
+      next === "auto" ? { outputContainer: "auto", targetCodec: base.targetCodec }
+      : next === "webm-vp9" ? { outputContainer: "webm", targetCodec: "vp9" }
+      : next === "mp4-h265" ? { outputContainer: "mp4", targetCodec: "h265" }
+      : { outputContainer: "mp4", targetCodec: "h264" };
+    setOverride({
+      recipe: { ...resolvedRecipe, ...patch },
+      sources: { ...resolvedSources, outputContainer: "you", targetCodec: "you" },
+    });
+  };
+
+  const shortSide = metadata ? Math.min(metadata.width, metadata.height) : 0;
+  const portrait = metadata ? metadata.height > metadata.width : false;
+  const scale = resolvedRecipe.targetScale;
+  const currentShort = scale
+    ? (scale.width && scale.height ? Math.min(scale.width, scale.height) : (scale.height ?? scale.width ?? shortSide))
+    : shortSide;
+  const sizeValue = !scale || currentShort >= shortSide ? "original" : String(currentShort);
+  const sizeOptions = [
+    { id: "original", label: metadata ? `Original · ${shortSide}p` : "Original" },
+    ...[1080, 720, 480].filter((h) => h < shortSide).map((h) => ({ id: String(h), label: `${h}p` })),
+  ];
+  const setSize = (next: string) => {
+    const { targetScale: _drop, ...rest } = resolvedRecipe;
+    const h = Number(next);
+    setOverride({
+      recipe: next === "original" ? rest : { ...rest, targetScale: portrait ? { width: h } : { height: h } },
+      sources: { ...resolvedSources, targetScale: "you" },
+    });
+  };
+
+  const audioValue = resolvedRecipe.audioHandling === "strip" ? "remove" : "keep";
+  const setAudio = (next: "keep" | "remove") =>
+    setOverride({
+      recipe: { ...resolvedRecipe, audioHandling: next === "remove" ? "strip" : "copy" },
+      sources: { ...resolvedSources, audioHandling: "you" },
+    });
+
+  const clearSelection = () => {
+    abortRef.current?.abort();
+    if (stagedRef.current) {
+      const dir = stagedRef.current.dir;
+      void import("@tauri-apps/api/core").then((m) => m.invoke("cleanup_encode_dir", { path: dir }));
+      stagedRef.current = null;
+    }
+    sourcePathRef.current = null;
+    setSourcePath(null);
+    sourceSizeRef.current = null;
+    setFile(null);
+    setMetadata(null);
+    setOutputs([]);
+    setError(null);
+    setFallbackNotice(null);
+    setQualityTier("balanced");
+    setStatus("idle");
+  };
+
+  const fmtDuration = (seconds: number) => {
+    const s = Math.max(0, Math.round(seconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = String(s % 60).padStart(2, "0");
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+  };
+
+  if (!file) {
+    return (
+      <section aria-labelledby="compress-view" className="flex h-full flex-col items-center justify-center gap-4 p-6">
+        <h2 id="compress-view" className="text-lg font-semibold tracking-tight">Compress a video</h2>
+        <div className="w-full max-w-xl">
+          <DropZone onFile={analyzeFile} />
+        </div>
+        {status === "error" && error ? (
+          <p className="text-sm text-destructive" role="alert">{error}</p>
+        ) : null}
+        {import.meta.env.DEV ? (
+          <button type="button" onClick={loadSample} className="text-xs text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground">
+            Load a sample clip (dev)
+          </button>
+        ) : null}
         {onBack ? (
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            Back to the press
-          </button>
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            <ChevronLeft className="size-4" aria-hidden />
+            Back
+          </Button>
         ) : null}
-        <h2 id="compress-view" className="text-lg font-semibold tracking-tight">
-          Smart Compress
-        </h2>
-        {!file ? (
-          <p className="text-sm text-muted-foreground">
-            Drop a video, tell us your goal in plain language, and the local rule
-            engine (or optional AI) will pick the right codec, CRF and handling —
-            then encode right here on this device.
-          </p>
-        ) : null}
+      </section>
+    );
+  }
 
-        {!file ? (
-          <>
-            <DropZone onFile={analyzeFile} />
+  // Headline describes the primary (first) copy; every copy is listed below it.
+  const primaryBytes = outputs[0]?.sizeBytes ?? 0;
+  const savedBytes = Math.max(0, sourceBytes - primaryBytes);
+  const savedPct = sourceBytes > 0 ? Math.round((savedBytes / sourceBytes) * 100) : 0;
+  const grew = outputs.length > 0 && primaryBytes > sourceBytes;
+
+  return (
+    <section aria-labelledby="compress-view" className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px]">
+      {/* ── Stage: the media ─────────────────────────────────────────────── */}
+      <div className="flex min-h-0 min-w-0 flex-col gap-4 bg-stage p-6">
+        <div className="flex min-w-0 items-center gap-2">
+          {onBack ? (
             <button
               type="button"
-              onClick={loadSample}
-              className="self-start rounded-md border border-info/40 bg-info/10 px-3 py-1.5 text-xs text-info transition-colors hover:bg-info/20"
+              onClick={onBack}
+              aria-label="Back to home"
+              title="Back"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              Try with a sample clip (downloads from Wikimedia, ~1.8 MB)
+              <ChevronLeft className="size-5" aria-hidden />
             </button>
-          </>
-        ) : null}
-
-        {status === "probing" && file ? (
-          <StageCard
-            file={file}
-            stageProgress={stageProgress}
-          />
-        ) : null}
-
-        {file && status !== "probing" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 press-paper rounded-xl p-4">
-            <div className="min-w-0">
-              <p className="flex items-center gap-2 font-medium">
-                <FileVideo className="size-4 text-primary" aria-hidden />
-                <Marquee title={file.name} className="max-w-[340px]">{file.name}</Marquee>
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {((sourceSizeRef.current ?? file.size) / 1024 / 1024).toFixed(1)} MB
-                {metadata ? ` · ${metadata.width}×${metadata.height} · ${metadata.duration.toFixed(1)}s · ${metadata.videoCodec}${metadata.hasAudio ? " · audio" : ""}` : " · probing…"}
-              </p>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => {
-              if (stagedRef.current) {
-                const dir = stagedRef.current.dir;
-                void import("@tauri-apps/api/core").then((m) => m.invoke("cleanup_encode_dir", { path: dir }));
-                stagedRef.current = null;
-              }
-              sourcePathRef.current = null;
-              sourceSizeRef.current = null;
-              setFile(null); setMetadata(null); setOutputs([]); setStatus("idle");
-            }}>
-              <Trash2 className="size-4" aria-hidden />
-              Clear
-            </Button>
-          </div>
-        ) : null}
-
-        {metadata ? (
-          <>
-            <IntentBar
-              status={llmStatus.status}
-              value={intentText}
-              onChange={setIntentText}
-              presets={PRESETS}
-              activePresetId={activePresetId}
-              onPresetClick={(preset) => {
-                setActivePresetId(preset.id);
-                setIntentText(preset.intent);
-              }}
-              onRunIntent={() => void runIntent()}
-              running={runningIntent}
-              aiNote={aiNote}
-              chips={intentChips}
-              {...(removeAudioPlanned ? { hint: "Audio will be stripped from the output." } : {})}
-            />
-
-            <PlanReview
-              recipe={resolvedRecipe}
-              sources={resolvedSources}
-              advancedMode={advancedMode}
-              onAdvancedModeChange={setAdvancedMode}
-              onRecipeChange={(next, changed) =>
-                setOverride({
-                  recipe: next,
-                  sources: { ...resolvedSources, [changed]: "you" },
-                })
-              }
-              userPresets={presets}
-              onApplyPreset={(preset) => {
-                const applied = applyPreset(preset);
-                setOverride({ recipe: applied.recipe, sources: applied.sources });
-              }}
-              onDeletePreset={deletePreset}
-              onSavePreset={(name) => {
-                void savePreset(name, resolvedRecipe);
-              }}
-              {...(metadata ? { metadata } : {})}
-              intentNotes={override ? [] : (recipeResult?.intentNotes ?? [])}
-            />
-
-            <Button
-              size="lg"
-              onClick={() => void encodeNow()}
-              disabled={status === "encoding" || !file || !metadata}
-              className="self-stretch sm:self-start sm:min-w-56"
-            >
-              {status === "encoding" ? (
-                <Loader2 className="size-5 animate-spin" aria-hidden />
-              ) : (
-                <Play className="size-5" aria-hidden />
-              )}
-              {status === "encoding" ? "Encoding…" : "Compress now"}
-            </Button>
-
-            <ProgressBar
-              progress={progress}
-              active={status === "encoding"}
-              label={status === "encoding" ? "Encoding with native FFmpeg…" : status === "probing" ? "Probing with FFprobe…" : "Ready to encode"}
-              remainingSeconds={etaFromProgress(encodeStartedAtRef.current ?? undefined, status === "encoding" ? progress : undefined)}
-            />
-          </>
-        ) : null}
-
-        {status === "encoding" ? (
-          <button
-            type="button"
-            onClick={() => abortRef.current?.abort()}
-            className="self-start rounded-md border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/20"
-          >
-            <XCircle className="mr-1 inline size-3.5" aria-hidden />
-            Cancel encode
-          </button>
-        ) : null}
-
-        {error ? (
-          <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {fallbackNotice ? (
-          <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning" role="status">
-            {fallbackNotice}
-          </p>
-        ) : null}
-
-        {outputs.length > 0 ? (() => {
-          const outTotal = outputs.reduce((sum, o) => sum + o.sizeBytes, 0);
-          const inTotal = metadata ? metadata.fileSize * outputs.length : 0;
-          const savedBytes = Math.max(0, inTotal - outTotal);
-          const savedPct = inTotal > 0 ? Math.round((savedBytes / inTotal) * 100) : 0;
-          const totalEncodeMs = outputs.reduce((sum, o) => sum + o.durationMs, 0);
-          const outDims = resolvedRecipe.targetScale ?? (metadata ? { width: metadata.width, height: metadata.height } : undefined);
-          const chips = [
-            resolvedRecipe.targetCodec.toUpperCase().replace("H265", "H.265").replace("H264", "H.264"),
-            `CRF ${resolvedRecipe.crf}`,
-            ...(resolvedRecipe.audioHandling === "strip" ? ["no audio"] : [resolvedRecipe.audioHandling === "copy" ? "audio copied" : "audio re-encoded"]),
-            ...(resolvedRecipe.subtitleHandling.mode === "strip"
-              ? ["no subs"]
-              : resolvedRecipe.subtitleHandling.mode === "only"
-                ? [`subs: ${resolvedRecipe.subtitleHandling.languages.join("+")}`]
-                : ["subs kept"]),
-            ...(outDims?.width ? [`${outDims.width}×${outDims.height}`] : []),
-            ...(totalEncodeMs > 0 ? [`${(totalEncodeMs / 1000).toFixed(1)}s encode`] : []),
-            ...(resolvedRecipe.stripMetadata ? ["metadata stripped"] : []),
-          ];
-          return (
-            <CompressionStat
-              variant="hero"
-              tag="Pressed"
-              savedPct={savedPct}
-              inputBytes={inTotal}
-              outputBytes={outTotal}
-              chips={chips}
-              footnote={`${(savedBytes / 1024 / 1024).toFixed(1)} MB lighter · ${outputs.length} output${outputs.length === 1 ? "" : "s"} · encoded on this device`}
-            />
-          );
-        })() : null}
-
-        {outputs.length > 0 ? (
-          <div className="overflow-hidden press-paper rounded-xl">
-            <div className="border-b border-border/60 px-4 py-2.5 text-sm font-medium">
-              Encoded outputs
-              <span className="ml-2 text-xs font-normal text-muted-foreground">compressed locally · on this device</span>
-            </div>
-            <ul className="divide-y divide-border/60">
-              {outputs.map((output) => {
-                const saved = metadata && metadata.fileSize > 0
-                  ? Math.round((1 - output.sizeBytes / metadata.fileSize) * 100)
-                  : null;
-                return (
-                  <li key={output.fileName} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                    <FileVideo className={cn("size-5", output.container === "webm" ? "text-success" : "text-info")} aria-hidden />
-                    <div className="min-w-0 flex-1">
-                      <Marquee title={output.fileName} className="font-mono text-xs">{output.fileName}</Marquee>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {(output.sizeBytes / 1024 / 1024).toFixed(1)} MB
-                        {saved !== null && saved >= 0 ? ` · ${saved}% smaller` : ""} · {Math.round(output.durationMs / 1000)}s encode
-                      </p>
-                    </div>
-                    <Button size="sm" variant="secondary" onClick={() => download(output)}>
-                      {output.path ? <FolderOpen className="size-4" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
-                      {output.path ? "Reveal in Finder" : "Download"}
-                    </Button>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 px-4 py-3">
-              <span className="text-xs text-muted-foreground">Copy &lt;video&gt; markup:</span>
-              <Button size="sm" variant="outline" onClick={() => copySnippet("html")}>
-                {copied === "html" ? <CheckCircle2 className="size-4 text-success" aria-hidden /> : <Clipboard className="size-4" aria-hidden />}
-                HTML {copied === "html" && "· copied!"}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => copySnippet("jsx")}>
-                {copied === "jsx" ? <CheckCircle2 className="size-4 text-success" aria-hidden /> : <Clipboard className="size-4" aria-hidden />}
-                JSX {copied === "jsx" && "· copied!"}
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {outputs.length > 0 ? (
-          <div className="overflow-hidden rounded-xl border border-border bg-card/50">
-            <button
-              type="button"
-              onClick={() => setShowQualityTrials((v) => !v)}
-              aria-expanded={showQualityTrials}
-              className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium transition-colors hover:bg-accent/40"
-            >
-              Try 3 quality levels
-              <ChevronDown className={cn("size-4 transition-transform", showQualityTrials && "rotate-180")} aria-hidden />
-            </button>
-            {showQualityTrials ? (
-              <div className="border-t border-border/60 px-4 py-3">
-                <p className="text-xs text-muted-foreground">
-                  Re-encodes this source at three CRF levels around your plan (H.264) and shows the size trade-off. Pick the one that looks right — nothing uploads.
-                </p>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="mt-2"
-                  onClick={() => void tryQualityLevels()}
-                  disabled={qualityTrials.status === "running"}
-                >
-                  {qualityTrials.status === "running" ? (
-                    <Loader2 className="size-4 animate-spin" aria-hidden />
-                  ) : (
-                    <Zap className="size-4" aria-hidden />
-                  )}
-                  {qualityTrials.status === "running" ? "Encoding 3 levels…" : "Encode 3 levels"}
-                </Button>
-                {qualityTrials.status === "error" ? (
-                  <p className="mt-2 text-xs text-destructive" role="alert">{qualityTrials.error}</p>
-                ) : null}
-                {qualityTrials.levels.length > 0 ? (
-                  <div className="mt-3 flex flex-col gap-2">
-                    {qualityTrials.levels.map((level, index) => {
-                      const inputBytes = metadata?.fileSize ?? level.bytes;
-                      const savedPct = inputBytes > 0 ? Math.max(0, Math.round((1 - level.bytes / inputBytes) * 100)) : 0;
-                      const isMiddle = index === Math.floor(qualityTrials.levels.length / 2);
-                      const codecLabel = resolvedRecipe.targetCodec === "h265" ? "H.265" : "H.264";
-                      return (
-                        <CompressionStat
-                          key={level.crf}
-                          variant="row"
-                          tag={`CRF ${level.crf}`}
-                          savedPct={savedPct}
-                          inputBytes={inputBytes}
-                          outputBytes={level.bytes}
-                          chips={[`${codecLabel} · CRF ${level.crf}`, resolvedRecipe.audioHandling === "strip" ? "no audio" : "audio kept"]}
-                          {...(isMiddle ? { recommended: true } : {})}
-                          action={
-                            <Button size="sm" variant="ghost" aria-label={level.path ? `Reveal CRF ${level.crf}` : `Download CRF ${level.crf}`} onClick={() => download({ label: `CRF ${level.crf}`, fileName: level.fileName, sizeBytes: level.bytes, durationMs: 0, container: "mp4", ...(level.blob ? { blob: level.blob } : {}), ...(level.path ? { path: level.path } : {}) })}>
-                              {level.path ? <FolderOpen className="size-4" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
-                            </Button>
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                ) : null}
-                {qualityTrials.levels.length > 0 ? (
-                  <p className="mt-2 flex items-start gap-1.5 text-[10.5px] leading-snug text-muted-foreground">
-                    <Info className="mt-0.5 size-3.5 shrink-0 text-info" aria-hidden />
-                    <span>{recommendationNote(qualityTrials.levels, metadata?.fileSize ?? 0)}</span>
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {outputs.length > 0 ? (
-          <details className="rounded-xl border border-border bg-card/40 px-4 py-3 text-xs text-muted-foreground">
-            <summary className="cursor-pointer select-none text-sm font-medium text-foreground">
-              Technical details
-            </summary>
-            <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 font-mono text-[11px]">
-              <dt className="text-muted-foreground">plan</dt><dd>{resolvedPlanLabel}</dd>
-              <dt className="text-muted-foreground">codec</dt><dd>{resolvedRecipe.targetCodec} · CRF {resolvedRecipe.crf} · {resolvedRecipe.twoPass ? "two-pass" : "single-pass"}</dd>
-              <dt className="text-muted-foreground">audio</dt><dd>{removeAudioPlanned ? "stripped" : resolvedRecipe.audioHandling}</dd>
-              {metadata ? (
-                <>
-                  <dt className="text-muted-foreground">source</dt><dd>{metadata.width}×{metadata.height} · {metadata.duration.toFixed(2)}s · {metadata.videoCodec}{metadata.hasAudio ? " · audio" : ""}</dd>
-                </>
-              ) : null}
-            </dl>
-          </details>
-        ) : null}
-        {showModelModal ? (
-          <ModelRequiredModal
-            intent={intentText}
-            onModelReady={() => {
-              setShowModelModal(false);
-              bestEffortRef.current = false;
-              void encodeNow("smollm2-360m");
-            }}
-            onBestEffort={() => {
-              setShowModelModal(false);
-              bestEffortRef.current = true;
-              void encodeNow();
-            }}
-            onCancel={() => setShowModelModal(false)}
-          />
-        ) : null}
-      </div>
-
-      <aside className="flex flex-col gap-4">
-        {variantSet ? (
-          <div className="press-paper rounded-xl p-4">
-            <h3 className="text-sm font-medium">Planned output</h3>
-            <ul className="mt-2 space-y-2 text-xs text-muted-foreground">
-              {variantSet.variants.map((variant) => (
-                <li key={variant.label} className="flex items-center justify-between gap-2">
-                  <span>{variant.label}</span>
-                  <span className="tabular-nums">
-                    ~{Math.round(estimateSizeBytes(metadata?.fileSize ?? 0, variant.crf, variant.codec) / 1024 / 1024 * 10) / 10} MB
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-3 text-[11px] leading-snug text-muted-foreground">
-              {variantSet.variants.length > 1
-                ? "Estimates assume the WebM and H.264 variants. WebM typically wins on size; H.264 wins on device compatibility."
-                : "Only the variant matching your intent is planned — clear the intent or mention WebM/MP4 to get both."}
+          ) : null}
+          <h2 id="compress-view" className="min-w-0 flex-1 text-lg font-semibold tracking-tight">
+            <Marquee title={file.name}>{file.name}</Marquee>
+          </h2>
+          {metadata ? (
+            <p className="shrink-0 text-[13px] tabular-nums text-muted-foreground" data-selectable>
+              {metadata.width} × {metadata.height}
+              {metadata.fps > 0 ? ` · ${Math.round(metadata.fps)} fps` : ""}
+              {metadata.duration > 0 ? ` · ${fmtDuration(metadata.duration)}` : ""}
             </p>
-          </div>
-        ) : null}
-
-        <div className="press-paper rounded-xl p-4 text-xs text-muted-foreground">
-          <h3 className="text-sm font-medium text-foreground">How this works</h3>
-          <ol className="mt-2 list-decimal space-y-1.5 pl-4">
-            <li>FFprobe reads duration, dimensions, fps and audio — entirely locally.</li>
-            <li>The deterministic rule engine (or the optional on-device AI) maps metadata + intent to a codec/CRF plan.</li>
-            <li>Native FFmpeg encodes the chosen variants on this device.</li>
-            <li>Download the results or copy production-ready markup.</li>
-          </ol>
+          ) : null}
         </div>
 
-        {capabilities ? (
-          <div className="press-paper rounded-xl p-4 text-xs text-muted-foreground">
-            <div className="flex items-center gap-2">
-              <FileAudio className="size-4" aria-hidden />
-              <h3 className="text-sm font-medium text-foreground">Encoder status</h3>
+        {status === "probing" ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center rounded-xl bg-black/30 ring-1 ring-border/60">
+            <div className="w-full max-w-md">
+              <StageCard file={file} stageProgress={stageProgress} />
             </div>
-            <ul className="mt-2 space-y-1">
-              <li>H.264: {capabilities.libx264 ? "available" : "unavailable"}</li>
-              <li>H.265: {capabilities.libx265 ? "available" : "unavailable"}</li>
-              <li>VP9: {capabilities.libvpxVp9 ? "available" : "unavailable"}</li>
-              <li>Threading: {capabilities.multiThreaded ? "multi-threaded" : "single-threaded"}</li>
-            </ul>
           </div>
         ) : (
-          <div className="press-paper rounded-xl p-4 text-xs text-muted-foreground">
-            Probe a video first to enable encode actions.
-          </div>
+          <MediaPreview
+            original={originalPreview}
+            compressed={compressedPreview}
+            {...(status === "error" && !metadata ? { caption: "This file couldn’t be read." } : {})}
+          />
+        )}
+      </div>
+
+      {/* ── Inspector ────────────────────────────────────────────────────── */}
+      <aside aria-label="Compression settings" className="flex min-h-0 flex-col border-l border-border/70 bg-inspector">
+        {status === "done" && outputs.length > 0 ? (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-6">
+              <p className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                <CircleCheck className="size-5 text-success" aria-hidden />
+                {outputs.length === 1 ? "Copy saved" : `${outputs.length} copies saved`}
+              </p>
+
+              <p className="mt-5 text-[34px] font-semibold leading-none tracking-tight tabular-nums">
+                {grew ? "No savings" : `${formatBytes(savedBytes)} saved`}
+              </p>
+              <p className="mt-2 text-[13px] tabular-nums text-muted-foreground" data-selectable>
+                {formatBytes(sourceBytes)} → {formatBytes(primaryBytes)}
+                {grew ? " · larger than the original" : ` · ${savedPct}% smaller`}
+              </p>
+
+              <ul className="mt-6 flex flex-col gap-1 border-t border-border/70 pt-4">
+                {outputs.map((output) => (
+                  <li key={output.fileName} className="flex items-center gap-3 rounded-lg py-2">
+                    <FileVideo className="size-5 shrink-0 text-muted-foreground" aria-hidden />
+                    <div className="min-w-0 flex-1">
+                      <Marquee title={output.fileName} className="text-[13px] font-medium">{output.fileName}</Marquee>
+                      <p className="text-xs tabular-nums text-muted-foreground">
+                        {output.container.toUpperCase()} · {formatBytes(output.sizeBytes)} · {Math.max(1, Math.round(output.durationMs / 1000))}s to encode
+                      </p>
+                    </div>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-8"
+                      aria-label={output.path ? `Show ${output.fileName} in Finder` : `Download ${output.fileName}`}
+                      title={output.path ? "Show in Finder" : "Download"}
+                      onClick={() => download(output)}
+                    >
+                      {output.path ? <FolderOpen className="size-4" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+
+              <p className="mt-3 text-[13px] text-muted-foreground">
+                {sourcePath ? "Saved next to the original. " : ""}Your original is unchanged.
+              </p>
+              {fallbackNotice ? (
+                <p className="mt-3 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="status">{fallbackNotice}</p>
+              ) : null}
+
+              <div className="mt-6 border-t border-border/70 pt-2">
+                <Disclosure title="More">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted-foreground">Copy &lt;video&gt; markup</span>
+                    <Button size="sm" variant="secondary" onClick={() => copySnippet("html")}>
+                      {copied === "html" ? <CheckCircle2 className="size-4 text-success" aria-hidden /> : <Clipboard className="size-4" aria-hidden />}
+                      HTML
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => copySnippet("jsx")}>
+                      {copied === "jsx" ? <CheckCircle2 className="size-4 text-success" aria-hidden /> : <Clipboard className="size-4" aria-hidden />}
+                      JSX
+                    </Button>
+                  </div>
+
+                  <div>
+                    <p className="text-xs text-muted-foreground">
+                      Encode three quality levels around this plan to compare sizes.
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="mt-2"
+                      onClick={() => void tryQualityLevels()}
+                      disabled={qualityTrials.status === "running"}
+                    >
+                      {qualityTrials.status === "running" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Zap className="size-4" aria-hidden />}
+                      {qualityTrials.status === "running" ? "Encoding 3 levels…" : "Try 3 quality levels"}
+                    </Button>
+                    {qualityTrials.status === "error" ? (
+                      <p className="mt-2 text-xs text-destructive" role="alert">{qualityTrials.error}</p>
+                    ) : null}
+                    {qualityTrials.levels.length > 0 ? (
+                      <div className="mt-3 flex flex-col gap-2">
+                        {qualityTrials.levels.map((level, index) => {
+                          const inputBytes = metadata?.fileSize ?? level.bytes;
+                          const pct = inputBytes > 0 ? Math.max(0, Math.round((1 - level.bytes / inputBytes) * 100)) : 0;
+                          const isMiddle = index === Math.floor(qualityTrials.levels.length / 2);
+                          const codecLabel = resolvedRecipe.targetCodec === "h265" ? "H.265" : "H.264";
+                          return (
+                            <CompressionStat
+                              key={level.crf}
+                              variant="row"
+                              tag={`CRF ${level.crf}`}
+                              savedPct={pct}
+                              inputBytes={inputBytes}
+                              outputBytes={level.bytes}
+                              chips={[`${codecLabel} · CRF ${level.crf}`]}
+                              {...(isMiddle ? { recommended: true } : {})}
+                              action={
+                                <Button size="sm" variant="ghost" aria-label={`Show CRF ${level.crf} in Finder`} onClick={() => download({ label: `CRF ${level.crf}`, fileName: level.fileName, sizeBytes: level.bytes, durationMs: 0, container: "mp4", ...(level.blob ? { blob: level.blob } : {}), ...(level.path ? { path: level.path } : {}) })}>
+                                  {level.path ? <FolderOpen className="size-4" aria-hidden /> : <ArrowDownToLine className="size-4" aria-hidden />}
+                                </Button>
+                              }
+                            />
+                          );
+                        })}
+                        <p className="flex items-start gap-1.5 text-[11px] leading-snug text-muted-foreground">
+                          <Info className="mt-0.5 size-3.5 shrink-0 text-info" aria-hidden />
+                          <span>{recommendationNote(qualityTrials.levels, metadata?.fileSize ?? 0)}</span>
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 font-mono text-[11px] text-muted-foreground" data-selectable>
+                    <dt>plan</dt><dd className="text-foreground/80">{resolvedPlanLabel}</dd>
+                    <dt>codec</dt><dd className="text-foreground/80">{resolvedRecipe.targetCodec} · CRF {outputs.length === 1 ? variants[0]?.crf ?? resolvedRecipe.crf : resolvedRecipe.crf} · {QUALITY_TIERS.find((t) => t.id === qualityTier)?.label}</dd>
+                    <dt>audio</dt><dd className="text-foreground/80">{removeAudioPlanned ? "removed" : resolvedRecipe.audioHandling}</dd>
+                    {metadata ? (<><dt>source</dt><dd className="text-foreground/80">{metadata.width}×{metadata.height} · {metadata.duration.toFixed(2)}s · {metadata.videoCodec}</dd></>) : null}
+                  </dl>
+                </Disclosure>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 border-t border-border/70 p-6">
+              {outputs[0] ? (
+                <Button size="lg" className="w-full text-[15px]" onClick={() => download(outputs[0]!)}>
+                  {outputs[0].path ? "Show in Finder" : "Download"}
+                </Button>
+              ) : null}
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="secondary" onClick={() => { setOutputs([]); setStatus("ready"); }}>
+                  Adjust settings
+                </Button>
+                <Button variant="secondary" onClick={() => { clearSelection(); onBack?.(); }}>
+                  Another video
+                </Button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-6">
+              <h3 className="text-lg font-semibold tracking-tight">Compression</h3>
+
+              <fieldset disabled={busy || !metadata} className="mt-4 flex flex-col disabled:opacity-60">
+                <legend className="sr-only">Quality</legend>
+                <Segmented
+                  label="Quality"
+                  value={qualityTier}
+                  options={QUALITY_TIERS}
+                  onChange={setQualityTier}
+                />
+
+                <div className="mt-6">
+                  <p className="text-[13px] text-muted-foreground">Estimated size</p>
+                  <p className="mt-1 text-[34px] font-semibold leading-none tracking-tight tabular-nums" aria-live="polite">
+                    {metadata && estimateBytes > 0
+                      ? formatSizeRange(estimateBytes * 0.8, estimateBytes * 1.2)
+                      : "—"}
+                  </p>
+                  <p className="mt-2 text-[13px] text-muted-foreground tabular-nums">
+                    Original {formatBytes(sourceBytes)}
+                    {variants.length > 1 ? ` · plus a WebM copy (~${formatBytes(variants[1]!.estimatedSizeBytes)})` : ""}
+                  </p>
+                </div>
+
+                <div className="mt-5 border-t border-border/70 pt-2">
+                  <SettingRow label="Format" value={formatValue} options={formatOptions} onChange={setFormat} />
+                  <SettingRow label="Size" value={sizeValue} options={sizeOptions} onChange={setSize} />
+                  <SettingRow
+                    label="Audio"
+                    value={audioValue}
+                    options={[{ id: "keep", label: "Keep sound" }, { id: "remove", label: "Remove sound" }]}
+                    onChange={setAudio}
+                    {...(metadata && !metadata.hasAudio ? { note: "No audio track" } : {})}
+                  />
+                  <InfoRow label="Save to">{sourcePath ? "Next to the original" : "App folder"}</InfoRow>
+                </div>
+              </fieldset>
+
+              {metadata ? (
+                <div className="mt-3 border-t border-border/70 pt-2">
+                  <Disclosure title="Advanced settings">
+                    <IntentBar
+                      status={llmStatus.status}
+                      value={intentText}
+                      onChange={setIntentText}
+                      presets={PRESETS}
+                      activePresetId={activePresetId}
+                      onPresetClick={(preset) => {
+                        setActivePresetId(preset.id);
+                        setIntentText(preset.intent);
+                      }}
+                      onRunIntent={() => void runIntent()}
+                      running={runningIntent}
+                      aiNote={aiNote}
+                      chips={intentChips}
+                      {...(removeAudioPlanned ? { hint: "Audio will be removed from the copy." } : {})}
+                    />
+                    <PlanReview
+                      recipe={resolvedRecipe}
+                      sources={resolvedSources}
+                      advancedMode={advancedMode}
+                      onAdvancedModeChange={setAdvancedMode}
+                      onRecipeChange={(next, changed) => {
+                        if (changed === "crf") setQualityTier("balanced");
+                        setOverride({
+                          recipe: next,
+                          sources: { ...resolvedSources, [changed]: "you" },
+                        });
+                      }}
+                      userPresets={presets}
+                      onApplyPreset={(preset) => {
+                        const applied = applyPreset(preset);
+                        setOverride({ recipe: applied.recipe, sources: applied.sources });
+                      }}
+                      onDeletePreset={deletePreset}
+                      onSavePreset={(name) => {
+                        void savePreset(name, resolvedRecipe);
+                      }}
+                      metadata={metadata}
+                      intentNotes={override ? [] : (recipeResult?.intentNotes ?? [])}
+                    />
+                    {capabilities ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        Encoders: H.264 {capabilities.libx264 ? "✓" : "—"} · H.265 {capabilities.libx265 ? "✓" : "—"} · VP9 {capabilities.libvpxVp9 ? "✓" : "—"}
+                      </p>
+                    ) : null}
+                  </Disclosure>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-border/70 p-6">
+              {error ? (
+                <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{error}</p>
+              ) : null}
+              {fallbackNotice ? (
+                <p className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="status">{fallbackNotice}</p>
+              ) : null}
+
+              {status === "encoding" ? (
+                <>
+                  <div>
+                    <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
+                      <span>Compressing…</span>
+                      <span>
+                        {formatRemaining(etaFromProgress(encodeStartedAtRef.current ?? undefined, progress))} · {Math.round(progress)}%
+                      </span>
+                    </div>
+                    <div
+                      className="mt-2 h-1.5 overflow-hidden rounded-full bg-secondary"
+                      role="progressbar"
+                      aria-label="Compression progress"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(progress)}
+                    >
+                      <div className="h-full rounded-full bg-primary transition-[width] duration-150" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
+                    </div>
+                  </div>
+                  <Button variant="secondary" className="w-full" onClick={() => abortRef.current?.abort()}>
+                    Cancel
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="lg"
+                  className="w-full text-[15px]"
+                  onClick={() => void encodeNow()}
+                  disabled={!metadata || status === "probing"}
+                >
+                  {variants.length > 1 ? `Compress ${variants.length} copies` : "Compress copy"}
+                </Button>
+              )}
+            </div>
+          </>
         )}
       </aside>
+
+      {showModelModal ? (
+        <ModelRequiredModal
+          intent={intentText}
+          onModelReady={() => {
+            setShowModelModal(false);
+            bestEffortRef.current = false;
+            void encodeNow("smollm2-360m");
+          }}
+          onBestEffort={() => {
+            setShowModelModal(false);
+            bestEffortRef.current = true;
+            void encodeNow();
+          }}
+          onCancel={() => setShowModelModal(false)}
+        />
+      ) : null}
     </section>
   );
 }
+
 
 function recommendationNote(levels: { crf: number; bytes: number }[], sourceBytes: number): string {
   if (levels.length === 0) return "";
@@ -1064,22 +1148,12 @@ function recommendationNote(levels: { crf: number; bytes: number }[], sourceByte
   return `Recommended: CRF ${rec.crf} — the middle of your three-level ladder (CRF ${lower?.crf} / ${rec.crf} / ${higher?.crf}). It is the best size-per-quality trade of the three: visibly tighter than CRF ${lower?.crf}${sizeWord}, and cleaner than CRF ${higher?.crf}. Nothing about it uploads — it is a deterministic pick from your own plan, not an AI guess.`;
 }
 
-function ProgressBar({ progress, active, label, remainingSeconds }: { progress: number; active: boolean; label: string; remainingSeconds?: number | null }) {
-  return (
-    <div className="press-paper rounded-xl p-4">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        <span className="text-xs tabular-nums text-muted-foreground">
-          {active ? `${formatRemaining(remainingSeconds ?? null)} · ` : ""}{Math.round(progress)}%
-        </span>
-      </div>
-      <div className="mt-2 h-2 overflow-hidden rounded-full bg-secondary">
-        <div
-          className="h-full rounded-full bg-primary transition-[width] duration-150"
-          style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
-        />
-      </div>
-      {active ? null : <span className="sr-only">Encoding in progress</span>}
-    </div>
-  );
+/** "14–19 MB" when both ends share a unit, otherwise "900 KB–1.1 MB". */
+function formatSizeRange(low: number, high: number): string {
+  const lo = formatBytes(low);
+  const hi = formatBytes(high);
+  const loUnit = lo.split(" ")[1];
+  const hiUnit = hi.split(" ")[1];
+  if (lo === hi) return hi;
+  return loUnit === hiUnit ? `${lo.split(" ")[0]}–${hi}` : `${lo}–${hi}`;
 }

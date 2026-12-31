@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { CircleHelp, X } from "lucide-react";
 
-import { StatusPill } from "@/features/status/StatusPill";
 import { SettingsDrawer } from "@/components/settings-drawer";
+import { TasksTray } from "@/components/tasks-tray";
+import { DiagnosticsFab } from "@/features/diagnostics/DiagnosticsFab";
 import { isTauri, releaseFlavor } from "@/lib/tauri";
 
 const KEY_MAP: { keys: string; action: string }[] = [
@@ -54,6 +55,14 @@ function HelpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   );
 }
 
+/** macOS overlay titlebar: traffic lights sit over the left inset. */
+const IS_MAC = typeof navigator !== "undefined" && /Macintosh|Mac OS X/.test(navigator.userAgent);
+
+/**
+ * Unified window titlebar. The whole bar is a drag region (native overlay
+ * titlebar on macOS); interactive children opt out automatically because
+ * Tauri only starts a drag when the pointer target itself carries the attribute.
+ */
 export function Header({ onNavigate }: { onNavigate?: (flow: "home" | "single" | "folder") => void }) {
   const [helpOpen, setHelpOpen] = useState(false);
   const [flavor, setFlavor] = useState<"dev" | "prod" | null>(null);
@@ -67,7 +76,7 @@ export function Header({ onNavigate }: { onNavigate?: (flow: "home" | "single" |
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "?") {
         setHelpOpen((v) => !v);
@@ -81,51 +90,42 @@ export function Header({ onNavigate }: { onNavigate?: (flow: "home" | "single" |
   }, [onNavigate]);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border/60 bg-background/80">
-      <div className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-        <a
-          href="/"
-          aria-label="pixel-press home"
-          className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap font-semibold tracking-tight"
-        >
-          <img
-            src="/icon.svg"
-            alt=""
-            width={28}
-            height={28}
-            className="size-7 rounded-md"
-            aria-hidden
-          />
-          <span>
-            pixel-press
-            <span className="ml-2 hidden text-[10px] font-medium uppercase tracking-[0.25em] text-primary lg:inline">
-              The Press
-            </span>
-          </span>
-        </a>
+    <header
+      data-tauri-drag-region
+      className="relative z-40 flex h-11 shrink-0 items-center border-b border-border/70 bg-titlebar px-3"
+    >
+      {/* Left: room for the traffic lights on macOS. */}
+      <div data-tauri-drag-region className={IS_MAC ? "w-[72px] shrink-0" : "w-2 shrink-0"} />
 
-        <div className="flex shrink-0 items-center gap-2">
-          {flavor ? (
-            <span
-              className="hidden rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-primary sm:inline"
-              title={`Running the ${flavor} release flavor`}
-            >
-              {flavor}
-            </span>
-          ) : null}
-          <StatusPill />
-          <button
-            type="button"
-            onClick={() => setHelpOpen((v) => !v)}
-            aria-label="Keyboard map"
-            aria-expanded={helpOpen}
-            title="Keyboard map (?)"
-            className="inline-flex items-center rounded-md border border-border bg-card/60 p-1.5 text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+      <div data-tauri-drag-region className="pointer-events-none absolute inset-x-0 flex items-center justify-center gap-2">
+        <img src="/icon.svg" alt="" width={20} height={20} className="size-5 rounded-[5px]" aria-hidden />
+        <span className="text-[13px] font-semibold tracking-tight">pixel-press</span>
+        {flavor === "dev" ? (
+          <span
+            className="rounded px-1.5 py-px text-[10px] font-medium uppercase tracking-wide text-primary ring-1 ring-primary/35"
+            title="Development build"
           >
-            <CircleHelp className="size-4" aria-hidden />
-          </button>
-          <SettingsDrawer />
-        </div>
+            dev
+          </span>
+        ) : null}
+      </div>
+
+      <div data-tauri-drag-region className="flex-1" />
+
+      <div className="relative flex items-center gap-1">
+        <TasksTray onNavigate={() => onNavigate?.("home")} />
+        <DiagnosticsFab />
+        <button
+          type="button"
+          onClick={() => setHelpOpen((v) => !v)}
+          aria-label="Keyboard shortcuts"
+          aria-expanded={helpOpen}
+          title="Keyboard shortcuts (?)"
+          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          <CircleHelp className="size-4" aria-hidden />
+        </button>
+        <SettingsDrawer />
       </div>
       <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </header>

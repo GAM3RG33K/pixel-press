@@ -1,14 +1,12 @@
 import { useState } from "react";
 import { useEffect } from "react";
-import { ShieldCheck } from "lucide-react";
 
 import { Header } from "@/components/header";
 import { CompressView } from "@/features/compress/CompressView";
 import { OptimizeView } from "@/features/optimize/OptimizeView";
-import { DiagnosticsFab } from "@/features/diagnostics/DiagnosticsFab";
 import { TasksTray } from "@/components/tasks-tray";
 import { SetupScreen } from "@/features/setup/SetupScreen";
-import { PressHome, GOALS, type GoalId } from "@/components/PressHome";
+import { PressHome } from "@/components/PressHome";
 import type { PressRoute } from "@/components/PressDropZone";
 import { isTauri, tauriApi } from "@/lib/tauri";
 import { diag } from "@/lib/diagnostics";
@@ -20,7 +18,6 @@ type Flow = "home" | "single" | "folder";
 export default function App() {
   const [flow, setFlow] = useState<Flow>("home");
   const [setupState, setSetupState] = useState<"checking" | "ready" | "missing">("checking");
-  const [goal, setGoal] = useState<GoalId | null>(null);
   /** Routed payloads — identity changes re-arm the flows. */
   const [singleRoute, setSingleRoute] = useState<{ file: File; path?: string; sizeBytes?: number } | null>(null);
   const [folderRoute, setFolderRoute] = useState<{ files?: File[]; tauriPath?: string; tauriPaths?: string[] } | null>(null);
@@ -102,13 +99,13 @@ export default function App() {
       });
   }, [sampleRequested]);
 
-  const selectedGoal = GOALS.find((g) => g.id === goal) ?? null;
-
   if (isTauri() && setupState === "missing") {
     return (
       <>
         <SetupScreen onReady={() => setSetupState("ready")} />
-        <TasksTray />
+        <div className="fixed right-3 top-2 z-50">
+          <TasksTray />
+        </div>
       </>
     );
   }
@@ -122,50 +119,36 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-dvh">
+    <div className="flex h-dvh flex-col overflow-hidden">
       <Header onNavigate={setFlow} />
 
-      <main className="mx-auto w-full max-w-6xl px-4 pb-24 pt-6 sm:px-6">
+      <main className="relative min-h-0 flex-1">
         {/* Home — the unified drop surface */}
-        <div hidden={flow !== "home"} inert={flow !== "home"} aria-hidden={flow !== "home"} className={cn(flow !== "home" && "hidden")}>
+        <div hidden={flow !== "home"} inert={flow !== "home"} aria-hidden={flow !== "home"} className={cn("h-full", flow !== "home" && "hidden")}>
           <PressHome
-            selectedGoal={goal}
-            onGoalChange={setGoal}
             onRoute={route}
-            onTrySample={() => setSampleRequested(true)}
+            {...(import.meta.env.DEV ? { onTrySample: () => setSampleRequested(true) } : {})}
           />
         </div>
 
         {/* Flows — always mounted (keep-alive), hidden when inactive */}
-        <div hidden={flow !== "single"} inert={flow !== "single"} aria-hidden={flow !== "single"} className={cn(flow !== "single" && "hidden", "pt-2")}>
+        <div hidden={flow !== "single"} inert={flow !== "single"} aria-hidden={flow !== "single"} className={cn("h-full", flow !== "single" && "hidden")}>
           <CompressView
             initialFile={singleRoute}
             onBack={() => setFlow("home")}
-            {...(selectedGoal ? { intentSeed: selectedGoal.intent } : {})}
-            intentNonce={routeNonce}
           />
         </div>
-        <div hidden={flow !== "folder"} inert={flow !== "folder"} aria-hidden={flow !== "folder"} className={cn(flow !== "folder" && "hidden", "pt-2")}>
-          <OptimizeView
-            initialFolder={folderRoute}
-            folderNonce={routeNonce}
-            onBack={() => setFlow("home")}
-          />
+        <div hidden={flow !== "folder"} inert={flow !== "folder"} aria-hidden={flow !== "folder"} className={cn("h-full overflow-y-auto", flow !== "folder" && "hidden")}>
+          <div className="mx-auto w-full max-w-6xl px-6 pb-24 pt-6">
+            <OptimizeView
+              initialFolder={folderRoute}
+              folderNonce={routeNonce}
+              onBack={() => setFlow("home")}
+            />
+          </div>
         </div>
       </main>
 
-      <DiagnosticsFab />
-      <TasksTray onNavigate={() => setFlow("home")} />
-
-      <footer className="border-t border-border/60 px-6 py-6">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="size-3.5" aria-hidden />
-            No account, no backend, no tracking.
-          </span>
-          <span>pixel-press · MIT licensed</span>
-        </div>
-      </footer>
     </div>
   );
 }

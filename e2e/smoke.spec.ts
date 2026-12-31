@@ -3,32 +3,39 @@ import { expect, test } from "@playwright/test";
 test.use({ serviceWorkers: "block" });
 
 test.describe("the press — unified home", () => {
-  test("home renders brand, tagline, goal chips and the drop surface", async ({ page }) => {
+  test("home renders the drop surface with native pickers", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "pixel-press" })).toBeVisible();
-    await expect(page.getByText("Compress like you mean it.", { exact: false })).toBeVisible();
-    for (const chip of ["Smallest file", "Good enough quality", "Social 1080p", "Keep it crisp"]) {
-      await expect(page.getByRole("radio", { name: chip })).toBeVisible();
-    }
-    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Drop videos or a folder" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose videos…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose folder…" })).toBeVisible();
+  });
+
+  test("choosing one video opens the Studio inspector", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Choose videos…" }).click();
+    await expect(page.getByRole("radiogroup", { name: "Quality" })).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Balanced" })).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByRole("button", { name: /^Compress (copy|\d copies)$/ })).toBeEnabled();
+    await page.getByRole("button", { name: "Back to home" }).click();
+    await expect(page.getByRole("heading", { name: "Drop videos or a folder" })).toBeVisible();
   });
 
   test("hotkey 1 opens the single-file flow, back returns home", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose videos…" })).toBeVisible();
     await page.keyboard.press("1");
-    await expect(page.getByRole("heading", { name: "Smart Compress" })).toBeVisible();
-    await page.getByRole("button", { name: /Back to the press/i }).click();
-    await expect(page.getByRole("heading", { name: "pixel-press" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Compress a video" })).toBeVisible();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Drop videos or a folder" })).toBeVisible();
   });
 
   test("hotkey 2 opens the folder shrink flow, back returns home", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose videos…" })).toBeVisible();
     await page.keyboard.press("2");
     await expect(page.getByRole("heading", { name: "Folder shrink" })).toBeVisible();
     await page.getByRole("button", { name: /Back to the press/i }).click();
-    await expect(page.getByRole("heading", { name: "pixel-press" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Drop videos or a folder" })).toBeVisible();
   });
 
   test("no workbench tabs exist anymore", async ({ page }) => {
@@ -40,7 +47,7 @@ test.describe("the press — unified home", () => {
 
   test("help overlay toggles with ?", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("button", { name: /Drop a video/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Choose videos…" })).toBeVisible();
     await page.keyboard.press("?");
     await expect(page.getByRole("dialog", { name: "Keyboard map" })).toBeVisible();
     await page.keyboard.press("Escape");

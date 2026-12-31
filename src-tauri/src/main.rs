@@ -22,6 +22,7 @@ fn main() {
             fs_read_dir,
             read_file_text,
             pick_folder,
+            pick_videos,
             get_app_config_dir,
             check_for_ffmpeg,
             platform_info,
@@ -360,6 +361,30 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     }
 }
 
+/// Native multi-file picker limited to supported video containers.
+/// Each picked file gets the same single-file fs + asset scope grant as a drop.
+#[tauri::command]
+async fn pick_videos(app: AppHandle) -> Result<Vec<String>, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "avi"])
+        .blocking_pick_files();
+    let Some(paths) = picked else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let p = path
+            .into_path()
+            .map_err(|e| format!("picked file conversion failed: {e}"))?;
+        let s = p.to_string_lossy().into_owned();
+        allow_file_path(app.clone(), s.clone())?;
+        out.push(s);
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 fn get_app_config_dir(app: AppHandle) -> Result<String, String> {
     let p = app
@@ -381,6 +406,10 @@ fn allow_file_path(app: AppHandle, path: String) -> Result<bool, String> {
     app.fs_scope()
         .allow_file(p)
         .map_err(|e| format!("fs scope grant failed for {path}: {e}"))?;
+    // Same single-file grant for the asset protocol so the webview can preview it.
+    app.asset_protocol_scope()
+        .allow_file(p)
+        .map_err(|e| format!("asset scope grant failed for {path}: {e}"))?;
     Ok(true)
 }
 

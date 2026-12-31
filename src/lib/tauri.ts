@@ -66,6 +66,10 @@ export const tauriApi = {
   pickFolder: (): Promise<string | null> =>
     invoke<string | null>("pick_folder"),
 
+  /** Native multi-file video picker; returns absolute paths (empty if cancelled). Each path is scope-granted for reading and preview. */
+  pickVideos: (): Promise<string[]> =>
+    invoke<string[]>("pick_videos"),
+
   /** Returns the app's per-user data directory (manifests, binaries, models). */
   getAppConfigDir: (): Promise<string> =>
     invoke<string>("get_app_config_dir"),
