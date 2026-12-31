@@ -138,14 +138,12 @@ export default function App() {
             onBack={() => setFlow("home")}
           />
         </div>
-        <div hidden={flow !== "folder"} inert={flow !== "folder"} aria-hidden={flow !== "folder"} className={cn("h-full overflow-y-auto", flow !== "folder" && "hidden")}>
-          <div className="mx-auto w-full max-w-6xl px-6 pb-24 pt-6">
-            <OptimizeView
-              initialFolder={folderRoute}
-              folderNonce={routeNonce}
-              onBack={() => setFlow("home")}
-            />
-          </div>
+        <div hidden={flow !== "folder"} inert={flow !== "folder"} aria-hidden={flow !== "folder"} className={cn("h-full", flow !== "folder" && "hidden")}>
+          <OptimizeView
+            initialFolder={folderRoute}
+            folderNonce={routeNonce}
+            onBack={() => setFlow("home")}
+          />
         </div>
       </main>
 

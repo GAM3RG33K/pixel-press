@@ -52,7 +52,7 @@ import { useAiMode } from "@/lib/ai/use-ai-mode";
 import { registerTask, updateTask, completeTask, failTask, cancelTask } from "@/lib/tasks/registry";
 import { fetchSampleClip } from "@/lib/sample";
 import { diag, captureError } from "@/lib/diagnostics";
-import { etaFromProgress, formatBytes, formatRemaining } from "@/lib/format";
+import { etaFromProgress, formatBytes, formatRemaining, formatSizeRange } from "@/lib/format";
 import { logBeforeAfter } from "@/lib/compare-log";
 import { CompressionStat } from "@/components/compression-stat";
 
@@ -1146,14 +1146,4 @@ function recommendationNote(levels: { crf: number; bytes: number }[], sourceByte
   const savedVsSource = sourceBytes > 0 ? Math.max(0, Math.round((1 - rec.bytes / sourceBytes) * 100)) : null;
   const sizeWord = savedVsSource !== null ? `, ${savedVsSource}% smaller than the source` : "";
   return `Recommended: CRF ${rec.crf} — the middle of your three-level ladder (CRF ${lower?.crf} / ${rec.crf} / ${higher?.crf}). It is the best size-per-quality trade of the three: visibly tighter than CRF ${lower?.crf}${sizeWord}, and cleaner than CRF ${higher?.crf}. Nothing about it uploads — it is a deterministic pick from your own plan, not an AI guess.`;
-}
-
-/** "14–19 MB" when both ends share a unit, otherwise "900 KB–1.1 MB". */
-function formatSizeRange(low: number, high: number): string {
-  const lo = formatBytes(low);
-  const hi = formatBytes(high);
-  const loUnit = lo.split(" ")[1];
-  const hiUnit = hi.split(" ")[1];
-  if (lo === hi) return hi;
-  return loUnit === hiUnit ? `${lo.split(" ")[0]}–${hi}` : `${lo}–${hi}`;
 }

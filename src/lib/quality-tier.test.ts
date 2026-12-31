@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { applyQualityTier } from "@/lib/quality-tier";
+import { applyQualityTier, shiftCrf } from "@/lib/quality-tier";
 import type { PlannedVariant } from "@/lib/workflow";
 
 const variant = (over: Partial<PlannedVariant> = {}): PlannedVariant => ({
@@ -37,5 +37,15 @@ describe("applyQualityTier", () => {
     expect(vp9?.crf).toBe(63);
     const [h264] = applyQualityTier([variant({ crf: 50 })], "smaller", 1000);
     expect(h264?.crf).toBe(51);
+  });
+});
+
+describe("shiftCrf", () => {
+  it("applies the tier offset with codec clamps", () => {
+    expect(shiftCrf(26, "h264", "balanced")).toBe(26);
+    expect(shiftCrf(26, "h264", "smaller")).toBe(30);
+    expect(shiftCrf(26, "h264", "sharper")).toBe(22);
+    expect(shiftCrf(49, "h264", "smaller")).toBe(51);
+    expect(shiftCrf(61, "vp9", "smaller")).toBe(63);
   });
 });

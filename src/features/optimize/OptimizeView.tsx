@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDownToLine,
-  ArrowLeft,
   CheckCheck,
-  FolderOpen,
-  X,
+  ChevronLeft,
+  CircleCheck,
   FileVideo,
+  Folder,
+  FolderOpen,
   Loader2,
-  ScanSearch,
-  Settings2,
-  Square,
-  Trash2,
+  SlidersHorizontal,
+  X,
   Zap,
 } from "lucide-react";
 import type { VideoMetadata } from "@/types/media";
@@ -29,7 +27,9 @@ import type { EncodeRecipe, RecipeSources } from "@/lib/ffmpeg/recipe";
 import { diag, captureError } from "@/lib/diagnostics";
 import { cn } from "@/lib/utils";
 import { Marquee } from "@/components/marquee";
-import { etaFromProgress, formatRemaining } from "@/lib/format";
+import { etaFromProgress, formatBytes, formatRemaining, formatSizeRange } from "@/lib/format";
+import { Disclosure, Segmented } from "@/features/compress/studio/controls";
+import { QUALITY_TIERS, shiftCrf, type QualityTier } from "@/lib/quality-tier";
 import { logBeforeAfter } from "@/lib/compare-log";
 import { registerTask, updateTask, completeTask, failTask, cancelTask } from "@/lib/tasks/registry";
 import { estimateSizeBytes } from "@/lib/workflow";
@@ -68,6 +68,10 @@ interface OptimizeCandidate {
   /** Source tags for the per-file recipe (badges shown in the popup). */
   configSources?: RecipeSources | undefined;
   error?: string | undefined;
+  /** Included in the next run (default true). */
+  selected?: boolean | undefined;
+  /** Part of the run currently in progress. */
+  inBatch?: boolean | undefined;
 }
 
 export function OptimizeView({
@@ -86,6 +90,7 @@ export function OptimizeView({
   const [error, setError] = useState<string | null>(null);
   const [optimizeIntent, setOptimizeIntent] = useState("");
   const [pickedDir, setPickedDir] = useState<string | null>(null);
+  const [qualityTier, setQualityTier] = useState<QualityTier>("balanced");
   const [outputRoot, setOutputRoot] = useState<string | null>(null);
   const pickedDirRef = useRef<string | null>(null);
   const outputRootRef = useRef<string | null>(null);
@@ -146,6 +151,10 @@ export function OptimizeView({
   }, []);
 
   const loadFromPaths = useCallback(async (paths: string[]) => {
+    pickedDirRef.current = null;
+    setPickedDir(null);
+    outputRootRef.current = null;
+    setOutputRoot(null);
     const built: OptimizeCandidate[] = [];
     for (const p of paths) {
       const name = p.split(/[/\\]/).pop() ?? p;
@@ -393,6 +402,11 @@ export function OptimizeView({
     setCheckUp("done");
   }, [candidates]);
 
+  // Read every video's details as soon as the list loads (headers only — fast).
+  useEffect(() => {
+    if (checkUp === "idle" && candidates.length > 0) void runCheckUp();
+  }, [checkUp, candidates.length, runCheckUp]);
+
   /** True when intent demands beyond rule-engine coverage and no local model is available. */
   const shouldAskForModel = useCallback(async (): Promise<boolean> => {
     if (bestEffortRef.current || override) return false;
@@ -500,8 +514,10 @@ export function OptimizeView({
           const resolved = await resolveRecipe(metadata, optimizeIntent.trim() || undefined, aiMode);
           recipe = resolved.recipe;
         }
+      }
+      if (candidate.config || metadata) {
         codec = recipe.targetCodec === "vp9" ? "vp9" : recipe.targetCodec === "h265" ? "h265" : "h264";
-        crf = recipe.crf;
+        crf = shiftCrf(recipe.crf, codec, qualityTier);
       }
       const subIndices =
         recipe.subtitleHandling.mode === "only" && metadata
@@ -640,7 +656,7 @@ export function OptimizeView({
         ),
       );
     }
-  }, [candidates, aiMode, override, optimizeIntent, shouldAskForModel]);
+  }, [candidates, aiMode, override, optimizeIntent, shouldAskForModel, qualityTier]);
 
   const optimizeAll = useCallback(async () => {
     const ask = await shouldAskForModel();
@@ -653,9 +669,10 @@ export function OptimizeView({
     batchStartedAtRef.current = Date.now();
     setWorking(true);
     setError(null);
-    const pendingCountLocal = candidates.filter(
-      (c) => c.status === "pending" || c.status === "skipped" || c.status === "failed",
-    ).length;
+    const queued = (c: OptimizeCandidate) =>
+      c.selected !== false && (c.status === "pending" || c.status === "skipped" || c.status === "failed");
+    const pendingCountLocal = candidates.filter(queued).length;
+    setCandidates((prev) => prev.map((c) => ({ ...c, inBatch: queued(c) })));
     batchDoneRef.current = 0;
     batchFailedRef.current = 0;
     batchTotalRef.current = pendingCountLocal;
@@ -672,8 +689,8 @@ export function OptimizeView({
           diag.info("optimize", "bulk run cancelled by user");
           break;
         }
-        const st = candidates[i]?.status;
-        if (st !== "pending" && st !== "skipped" && st !== "failed") continue;
+        const row = candidates[i];
+        if (!row || !queued(row)) continue;
         await optimizeOne(i, true);
         // Trigger a fresh scan by fresh identity
         setCandidates((prev) => [...prev]);
@@ -703,436 +720,480 @@ export function OptimizeView({
   }, []);
 
   const totalBytes = useMemo(() => candidates.reduce((acc, c) => acc + c.size, 0), [candidates]);
-  const doneBytes = useMemo(() => candidates.reduce((acc, c) => acc + (c.outputBytes ?? 0), 0), [candidates]);
   const doneCount = candidates.filter((c) => c.status === "done").length;
-  const finishedCount = candidates.filter(
-    (c) => c.status === "done" || c.status === "failed" || c.status === "skipped",
-  ).length;
-  const overallProgress = candidates.length
-    ? candidates.reduce(
+  const isSelected = (c: OptimizeCandidate) => c.selected !== false;
+  const selectedRows = candidates.filter(isSelected);
+  const queueCount = selectedRows.filter((c) => c.status === "pending" || c.status === "failed" || c.status === "skipped").length;
+  const batchRows = working ? candidates.filter((c) => c.inBatch) : [];
+  const batchFinished = batchRows.filter((c) => c.status === "done" || c.status === "failed" || c.status === "skipped").length;
+  const batchProgress = batchRows.length
+    ? batchRows.reduce(
         (sum, c) =>
-          sum +
-          (c.status === "done" || c.status === "failed" || c.status === "skipped"
-            ? 100
-            : c.status === "encoding"
-              ? c.progress ?? 0
-              : 0),
+          sum + (c.status === "done" || c.status === "failed" || c.status === "skipped" ? 100 : c.status === "encoding" ? c.progress ?? 0 : 0),
         0,
-      ) / candidates.length
+      ) / batchRows.length
     : 0;
-  const pendingCount = candidates.filter(
-    (c) => c.status === "pending" || c.status === "encoding" || c.status === "skipped" || c.status === "failed",
-  ).length;
+  const savedBytes = candidates.reduce(
+    (acc, c) => acc + (c.status === "done" && c.outputBytes !== undefined ? Math.max(0, c.size - c.outputBytes) : 0),
+    0,
+  );
+
+  /** Estimated output bytes for one row: per-file config > folder plan, shifted by the quality tier. */
+  const estimateFor = (c: OptimizeCandidate): number => {
+    const recipe = c.config ?? effectiveRecipe;
+    const codec = recipe.targetCodec === "vp9" ? "vp9" : recipe.targetCodec === "h265" ? "h265" : "h264";
+    return estimateSizeBytes(c.size, shiftCrf(recipe.crf, codec, qualityTier), codec);
+  };
+  const pendingSelected = selectedRows.filter((c) => c.status !== "done");
+  const estSaved = pendingSelected.reduce((acc, c) => acc + Math.max(0, c.size - estimateFor(c)), 0);
+  const allChecked = candidates.length > 0 && candidates.every(isSelected);
+  const someChecked = !allChecked && candidates.some(isSelected);
+
+  const folderName = pickedDir
+    ? pickedDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || pickedDir
+    : candidates.length > 0
+      ? `${candidates.length} videos`
+      : "";
+  const finishedRun = !working && doneCount > 0 && queueCount === 0;
+  const revealOutput = () => {
+    if (outputRoot) void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: outputRoot }));
+  };
+
+  if (candidates.length === 0) {
+    return (
+      <section aria-labelledby="optimize-view" className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
+        <FolderOpen className="size-10 text-primary" strokeWidth={1.6} aria-hidden />
+        <h2 id="optimize-view" className="text-2xl font-semibold tracking-tight">Compress a folder</h2>
+        <p className="max-w-sm text-sm text-muted-foreground">
+          Pick a folder of videos. Smaller copies go into a new folder next to it; your originals stay untouched.
+        </p>
+        {error ? <p className="text-sm text-destructive" role="alert">{error}</p> : null}
+        <div className="mt-2 flex gap-3">
+          {onBack ? (
+            <Button variant="secondary" size="lg" onClick={onBack}>
+              Back
+            </Button>
+          ) : null}
+          <Button size="lg" onClick={() => void handleDirectory()}>
+            Choose folder…
+          </Button>
+        </div>
+      </section>
+    );
+  }
 
   return (
-    <section aria-labelledby="optimize-view" className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <div className="flex flex-col gap-4">
-        {onBack ? (
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ArrowLeft className="size-3.5" aria-hidden />
-            Back to the press
-          </button>
-        ) : null}
-        <h2 id="optimize-view" className="text-lg font-semibold tracking-tight">
-          Folder shrink
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Run the Check-Up to see what each video is made of, then press them all in one pass. Output mirrors the folder into <code className="font-mono">pixel-pressed-…/</code> next to the source.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={handleDirectory} disabled={working}>
-            <FileVideo className="size-4" aria-hidden />
-            Choose folder
-          </Button>
-          {showModelModal ? (
-          <ModelRequiredModal
-            intent={optimizeIntent}
-            onModelReady={() => {
-              setShowModelModal(false);
-              bestEffortRef.current = false;
-              const action = pendingModelActionRef.current;
-              pendingModelActionRef.current = null;
-              action?.();
-            }}
-            onBestEffort={() => {
-              setShowModelModal(false);
-              bestEffortRef.current = true;
-              const action = pendingModelActionRef.current;
-              pendingModelActionRef.current = null;
-              action?.();
-            }}
-            onCancel={() => setShowModelModal(false)}
-          />
-        ) : null}
-
-        {candidates.length > 0 ? (
-            <Button variant="secondary" onClick={() => void runCheckUp()} disabled={working || checkUp === "running"}>
-              {checkUp === "running"
-                ? <Loader2 className="size-4 animate-spin" aria-hidden />
-                : <ScanSearch className="size-4" aria-hidden />}
-              {checkUp === "running" ? "Checking…" : checkUp === "done" ? "Check-Up refreshed" : "Run folder Check-Up"}
-            </Button>
-          ) : null}
-          {candidates.length > 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {pickedDir ? (
-                <Marquee title={pickedDir} className="mr-2 max-w-[520px] font-mono text-[10px] text-muted-foreground/80">{pickedDir}</Marquee>
-              ) : null}
-              {candidates.length} video(s) found · {(totalBytes / 1024 / 1024).toFixed(1)} MB total
-            </p>
-          ) : null}
-        </div>
-
-        {outputRoot ? (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-info/30 bg-info/5 px-3 py-2 text-xs text-info">
-            <span className="min-w-0 break-all font-mono text-[11px]">{outputRoot}</span>
+    <section aria-labelledby="optimize-view" className="flex h-full min-h-0 flex-col">
+      {/* ── Header ───────────────────────────────────────────────────────── */}
+      <div className="flex flex-wrap items-start justify-between gap-4 px-8 pb-5 pt-7">
+        <div className="flex min-w-0 items-start gap-2">
+          {onBack ? (
             <button
               type="button"
-              className="ml-auto rounded-md border border-info/40 bg-info/10 px-2 py-1 text-[11px] hover:bg-info/20"
-              onClick={() => { void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: outputRoot })); }}
+              onClick={onBack}
+              aria-label="Back to home"
+              title="Back"
+              className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              Reveal in Finder
+              <ChevronLeft className="size-5" aria-hidden />
             </button>
+          ) : null}
+          <Folder className="mt-1 size-6 shrink-0 text-primary" strokeWidth={1.7} aria-hidden />
+          <div className="min-w-0">
+            <h2 id="optimize-view" className="text-[22px] font-semibold leading-tight tracking-tight">
+              <Marquee title={pickedDir ?? folderName}>{folderName}</Marquee>
+            </h2>
+            <p className="mt-1 text-[13px] tabular-nums text-muted-foreground">
+              {candidates.length} {candidates.length === 1 ? "video" : "videos"} · {formatBytes(totalBytes)}
+              {checkUp === "running" ? " · reading details…" : ""}
+            </p>
           </div>
-        ) : null}
-
-        <div className="max-w-xl">
-          <IntentBar
-            status={llmStatus.status}
-            value={optimizeIntent}
-            onChange={setOptimizeIntent}
-            presets={[]}
-            activePresetId={null}
-            onPresetClick={() => undefined}
-            onRunIntent={() => void runIntent()}
-            running={runningIntent}
-            aiNote={aiNote}
-            chips={intentChips}
-          />
         </div>
-
-        {firstProbed ? (
-          <div className="max-w-xl">
-            <PlanReview
-              recipe={effectiveRecipe}
-              sources={effectiveSources}
-              advancedMode={advancedMode}
-              onAdvancedModeChange={setAdvancedMode}
-              onRecipeChange={(next, changed) =>
-                setOverride({ recipe: next, sources: { ...effectiveSources, [changed]: "you" } })
-              }
-              userPresets={userPresets}
-              onApplyPreset={(preset) => setOverride(applyPreset(preset))}
-              onDeletePreset={deletePreset}
-              onSavePreset={(name) => {
-                void savePreset(name, effectiveRecipe);
-              }}
-              metadata={firstProbed}
-              intentNotes={override ? [] : (recipeResult?.intentNotes ?? [])}
-            />
-            {recipeResult?.error && recipeResult.used === "rule-engine" ? (
-              <p className="mt-1.5 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning" role="status">
-                AI plan unavailable — used the rule engine ({recipeResult.error})
-              </p>
-            ) : null}
-          </div>
-        ) : (
-          <p className="max-w-xl text-[11px] text-muted-foreground">Run Check-Up to see the plan review table — it shows exactly what will happen before anything encodes.</p>
-        )}
-
-        {error ? (
-          <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null}
-
-        {configIndex !== null && candidates[configIndex] ? (() => {
-          const candidate = candidates[configIndex]!;
-          const { recipe: fileRecipe, sources: fileSources } = configFor(configIndex);
-          return (
-            <div role="dialog" aria-modal="true" aria-label={`Per-file config for ${candidate.name}`} className="fixed inset-0 z-50 flex items-center justify-center">
-              <button aria-label="Close" className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-sm" onClick={() => setConfigIndex(null)} />
-              <div className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-press-paper-edge bg-background shadow-2xl">
-                <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold tracking-tight">Per-file config</p>
-                    <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground" title={candidate.filePath}>{candidate.filePath}</p>
-                    {candidate.metadata ? (
-                      <p className="mt-1 text-[10.5px] tabular-nums text-muted-foreground">
-                        {candidate.metadata.width}×{candidate.metadata.height} · {candidate.metadata.duration.toFixed(1)}s · {candidate.metadata.videoCodec}{candidate.metadata.hasAudio ? " · audio" : ""} · {(candidate.size / 1024 / 1024).toFixed(1)} MB
-                      </p>
-                    ) : null}
-                  </div>
-                  <button type="button" onClick={() => setConfigIndex(null)} aria-label="Close" className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
-                    <X className="size-4" aria-hidden />
-                  </button>
-                </div>
-
-                <div className="flex-1 overflow-y-auto px-5 py-3">
-                  {llmStatus.status === "ready" && optimizeIntent.trim() ? (
-                    <p className="mb-2 flex items-start gap-1.5 rounded-md border border-info/30 bg-info/5 px-3 py-2 text-[11px] text-info">
-                      <Zap className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                      <span><span className="font-medium">Folder intent:</span> {optimizeIntent}</span>
-                    </p>
-                  ) : null}
-                  {aiNote ? (
-                    <p className="mb-2 text-[10.5px] text-muted-foreground"><span className="text-foreground/80">AI plan —</span> {aiNote}</p>
-                  ) : null}
-                  <PlanReview
-                    recipe={fileRecipe}
-                    sources={fileSources}
-                    advancedMode={advancedMode}
-                    onAdvancedModeChange={setAdvancedMode}
-                    onRecipeChange={(next, changed) => {
-                      setCandidates((prev) =>
-                        prev.map((c, i) =>
-                          i === configIndex
-                            ? { ...c, config: { ...next }, configSources: { ...fileSources, [changed]: "you" } }
-                            : c,
-                        ),
-                      );
-                    }}
-                    userPresets={userPresets}
-                    onApplyPreset={(preset) => applyFileConfig(configIndex, applyPreset(preset).recipe, { ...fileSources, targetCodec: "preset", crf: "preset", audioHandling: "preset", subtitleHandling: "preset", outputContainer: "preset", stripMetadata: "preset", faststart: "preset", trimStart: "preset", trimEnd: "preset", targetScale: "preset", twoPass: "preset", preserveKeyframes: "preset" }, false)}
-                    onDeletePreset={deletePreset}
-                    onSavePreset={(name) => { void savePreset(name, fileRecipe); }}
-                    metadata={candidate.metadata ?? null}
-                    intentNotes={[]}
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 bg-secondary/30 px-5 py-3">
-                  <button
-                    type="button"
-                    onClick={() => clearFileConfig(configIndex)}
-                    disabled={!candidate.config}
-                    className="text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground disabled:opacity-30"
-                  >
-                    Reset to folder plan
-                  </button>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => applyFileConfig(configIndex, fileRecipe, fileSources, true)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-info/40 bg-info/10 px-3 py-1.5 text-[11px] font-medium text-info transition-colors hover:bg-info/20"
-                    >
-                      <CheckCheck className="size-3.5" aria-hidden />
-                      Apply to all {candidates.length} files
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfigIndex(null)}
-                      className="rounded-md border border-border bg-transparent px-3 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })() : null}
-
-        {candidates.length > 0 ? (
-          <div className="overflow-hidden press-paper rounded-xl">
-            <div className="border-b border-border/60 px-4 py-2.5">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-sm font-medium">Overall progress</span>
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {finishedCount}/{candidates.length} files · {Math.round(overallProgress)}%
-                  {working && batchStartedAtRef.current
-                    ? ` · ${formatRemaining(etaFromProgress(batchStartedAtRef.current, overallProgress))}`
-                    : ""}
-                </span>
-              </div>
-              <div
-                className="mt-2 h-2 overflow-hidden rounded-full bg-secondary"
-                role="progressbar"
-                aria-label="Overall optimization progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(overallProgress)}
-              >
-                <div
-                  className="h-full rounded-full bg-primary transition-[width] duration-300"
-                  style={{ width: `${Math.min(100, overallProgress)}%` }}
-                />
-              </div>
-            </div>
-            <div className="flex items-center justify-between gap-3 border-b border-border/60 px-4 py-2">
-              <span className="text-sm font-medium">Check-Up list</span>
-              <button
-                type="button"
-                onClick={() => setCandidates([])}
-                className="text-[11px] text-muted-foreground hover:text-foreground"
-              >
-                <Trash2 className="mr-1 inline size-3" aria-hidden />
-                Clear
-              </button>
-            </div>
-            <ul className="max-h-[460px] divide-y divide-border/60 overflow-y-auto">
-              {candidates.map((candidate, index) => (
-                <li key={candidate.filePath} className="flex flex-wrap items-center gap-3 px-4 py-3 text-xs">
-                  <span className="flex-1 min-w-0">
-                    <Marquee title={candidate.filePath} className="font-mono text-[11px]">{candidate.filePath}</Marquee>
-                    <p className="mt-0.5 tabular-nums text-muted-foreground">
-                      {(candidate.size / 1024 / 1024).toFixed(1)} MB
-                      {candidate.metadata ? ` · ${candidate.metadata.videoCodec} · ${candidate.metadata.width}×${candidate.metadata.height} · ${candidate.metadata.bitrate ? `${Math.round(candidate.metadata.bitrate / 1000)} kbps` : ""}` : ""}
-                      {candidate.metadata ? ` · ~${Math.max(0, Math.round((1 - estimateSizeBytes(candidate.size, 26, "h264") / candidate.size) * 100))}% savable` : ""}
-                    </p>
-                    {candidate.status === "encoding" ? (
-                      <span className="mt-1.5 block">
-                        <span
-                          className="block h-1.5 overflow-hidden rounded-full bg-secondary"
-                          role="progressbar"
-                          aria-label={`Encoding ${candidate.filePath}`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={Math.round(candidate.progress ?? 0)}
-                        >
-                          <span
-                            className="block h-full rounded-full bg-primary transition-[width] duration-300"
-                            style={{ width: `${Math.min(100, candidate.progress ?? 0)}%` }}
-                          />
-                        </span>
-                        <span className="mt-0.5 block text-[10px] tabular-nums text-muted-foreground">
-                          {Math.round(candidate.progress ?? 0)}%
-                          {" · "}
-                          {formatRemaining(etaFromProgress(candidate.encodeStartedAt, candidate.progress))}
-                        </span>
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className={cn("text-[10px] uppercase tracking-wider", statusTone(candidate.status))}>
-                    {candidate.status === "encoding" ? (
-                      <>
-                        <Loader2 className="mr-1 inline size-3 animate-spin" aria-hidden />
-                        encoding
-                      </>
-                    ) : candidate.status}
-                  </span>
-                  {candidate.status === "encoding" ? (
-                    <Button size="sm" variant="destructive" onClick={cancelCurrent}>
-                      <Square className="size-4" aria-hidden />
-                      Cancel
-                    </Button>
-                  ) : candidate.status === "done" && (candidate.outputAbsPath || candidate.outputBlob) ? (
-                    <>
-                      {candidate.outputAbsPath ? (
-                        <Button size="sm" variant="secondary" onClick={() => { void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: candidate.outputAbsPath })); }}>
-                          <FolderOpen className="size-4" aria-hidden />
-                          Reveal
-                        </Button>
-                      ) : (
-                        <Button size="sm" variant="secondary" onClick={() => {
-                          if (!candidate.outputBlob) return;
-                          const url = URL.createObjectURL(candidate.outputBlob);
-                          const a = document.createElement("a");
-                          a.href = url;
-                          a.download = candidate.outputFileName ?? `${candidate.name}-optimized.mp4`;
-                          a.click();
-                          URL.revokeObjectURL(url);
-                        }}>
-                          <ArrowDownToLine className="size-4" aria-hidden />
-                          Download
-                        </Button>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={working || !candidate.metadata}
-                        aria-label={`Configure ${candidate.filePath}`}
-                        title={candidate.metadata ? "Per-file config" : "Probe this file first (Check-Up)"}
-                        onClick={() => setConfigIndex(index)}
-                      >
-                        <Settings2 className="size-4" aria-hidden />
-                        {candidate.config ? <span className="ml-1 size-1.5 rounded-full bg-emerald-400" aria-hidden /> : null}
-                        Config
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={working}
-                        onClick={() => {
-                          void shouldAskForModel().then((ask) => {
-                            if (ask) {
-                              pendingModelActionRef.current = () => void optimizeOne(index);
-                              setShowModelModal(true);
-                            } else {
-                              void optimizeOne(index);
-                            }
-                          });
-                        }}
-                      >
-                        <Zap className="size-4" aria-hidden />
-                        Press
-                      </Button>
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
-        {candidates.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={optimizeAll} disabled={working || pendingCount === 0}>
-              {working ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Zap className="size-4" aria-hidden />}
-              {working
-                ? `Pressing ${finishedCount}/${candidates.length} · ${Math.round(overallProgress)}%`
-                : `Press all (${pendingCount} videos)`}
-            </Button>
-            {working ? (
-              <Button variant="destructive" onClick={cancelAll}>
-                <Square className="size-4" aria-hidden />
-                Cancel all
-              </Button>
-            ) : null}
-            {isTauri() && outputRoot ? (
-              <Button variant="outline" onClick={() => { void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: outputRoot })); }}>
-                <FolderOpen className="size-4" aria-hidden />
-                Reveal output folder
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+        <div className="w-[320px] max-w-full">
+          <Segmented label="Quality" value={qualityTier} options={QUALITY_TIERS} onChange={setQualityTier} disabled={working} />
+        </div>
       </div>
 
-      <aside className="flex flex-col gap-4">
-        <div className="press-paper rounded-xl p-4 text-xs text-muted-foreground">
-          <h3 className="text-sm font-medium text-foreground">What you get</h3>
-          <ul className="mt-2 space-y-1.5">
-            <li>· Optimized <code className="font-mono">.mp4</code> (or the container you chose) per video, written next to the source</li>
-            <li>· <code className="font-mono">pixel-pressed-&lt;timestamp&gt;/</code> mirror keeps your folder tree intact</li>
-            <li>· Nothing is uploaded; outputs land on disk and stay there</li>
-          </ul>
-          <p className="mt-3 leading-snug">
-            Everything is encoded on this device. Nothing is uploaded.
+      {/* ── File table ───────────────────────────────────────────────────── */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-8">
+        <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
+          <colgroup>
+            <col className="w-11" />
+            <col />
+            <col className="w-[18%]" />
+            <col className="w-[12%]" />
+            <col className="w-[15%]" />
+            <col className="w-[20%]" />
+          </colgroup>
+          <thead className="sticky top-0 z-10">
+            <tr className="text-left text-muted-foreground">
+              <th scope="col" className="rounded-l-lg bg-secondary/80 py-2.5 pl-3.5 font-normal">
+                <input
+                  type="checkbox"
+                  aria-label="Select all videos"
+                  checked={allChecked}
+                  ref={(el) => { if (el) el.indeterminate = someChecked; }}
+                  disabled={working}
+                  onChange={() => setCandidates((prev) => prev.map((c) => ({ ...c, selected: !allChecked })))}
+                  className="size-4 accent-[var(--primary)]"
+                />
+              </th>
+              <th scope="col" className="bg-secondary/80 py-2.5 pl-1 font-normal">File name</th>
+              <th scope="col" className="bg-secondary/80 py-2.5 font-normal">Format</th>
+              <th scope="col" className="bg-secondary/80 py-2.5 font-normal">Original</th>
+              <th scope="col" className="bg-secondary/80 py-2.5 font-normal">Estimate</th>
+              <th scope="col" className="rounded-r-lg bg-secondary/80 py-2.5 pr-3 font-normal">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {candidates.map((candidate, index) => {
+              const checked = isSelected(candidate);
+              const est = estimateFor(candidate);
+              return (
+                <tr key={candidate.filePath} className={cn("group", !checked && "text-muted-foreground")}>
+                  <td className="border-b border-border/60 py-3 pl-3.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Include ${candidate.name}`}
+                      checked={checked}
+                      disabled={working}
+                      onChange={() =>
+                        setCandidates((prev) => prev.map((c, i) => (i === index ? { ...c, selected: !checked } : c)))
+                      }
+                      className="size-4 accent-[var(--primary)]"
+                    />
+                  </td>
+                  <td className="border-b border-border/60 py-3 pl-1 pr-4">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <FileVideo className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                      <Marquee title={candidate.filePath} className={cn("font-medium", checked && "text-foreground")}>
+                        {candidate.filePath}
+                      </Marquee>
+                      {candidate.config ? (
+                        <span className="shrink-0 rounded bg-primary/15 px-1.5 py-px text-[10px] font-medium text-primary" title="This file has its own settings">
+                          Custom
+                        </span>
+                      ) : null}
+                    </div>
+                  </td>
+                  <td className="border-b border-border/60 py-3 text-muted-foreground">{formatLabel(candidate)}</td>
+                  <td className="border-b border-border/60 py-3 tabular-nums">{formatBytes(candidate.size)}</td>
+                  <td className="border-b border-border/60 py-3 tabular-nums">
+                    {candidate.status === "done" && candidate.outputBytes !== undefined ? (
+                      <span className="text-success">{formatBytes(candidate.outputBytes)}</span>
+                    ) : checked ? (
+                      formatSizeRange(est * 0.8, est * 1.2)
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td className="border-b border-border/60 py-3 pr-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <RowStatus candidate={candidate} selected={checked} reading={checkUp !== "done"} />
+                      <div className="flex shrink-0 items-center">
+                        {candidate.status === "encoding" ? (
+                          <button
+                            type="button"
+                            onClick={cancelCurrent}
+                            aria-label={`Skip ${candidate.name}`}
+                            title="Skip this video"
+                            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            <X className="size-4" aria-hidden />
+                          </button>
+                        ) : candidate.status === "done" && candidate.outputAbsPath ? (
+                          <button
+                            type="button"
+                            onClick={() => { void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: candidate.outputAbsPath })); }}
+                            aria-label={`Show ${candidate.name} copy in Finder`}
+                            title="Show in Finder"
+                            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            <FolderOpen className="size-4" aria-hidden />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={working || !candidate.metadata}
+                            onClick={() => setConfigIndex(index)}
+                            aria-label={`Settings for ${candidate.name}`}
+                            title={candidate.metadata ? "Settings for this video" : "Reading video details…"}
+                            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-accent hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:hidden"
+                          >
+                            <SlidersHorizontal className="size-4" aria-hidden />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+
+        {/* Folder-wide plan: goal text, plan review, presets. */}
+        <div className="mt-4 max-w-2xl pb-6">
+          <Disclosure title="Advanced settings">
+            <IntentBar
+              status={llmStatus.status}
+              value={optimizeIntent}
+              onChange={setOptimizeIntent}
+              presets={[]}
+              activePresetId={null}
+              onPresetClick={() => undefined}
+              onRunIntent={() => void runIntent()}
+              running={runningIntent}
+              aiNote={aiNote}
+              chips={intentChips}
+            />
+            {firstProbed ? (
+              <>
+                <PlanReview
+                  recipe={effectiveRecipe}
+                  sources={effectiveSources}
+                  advancedMode={advancedMode}
+                  onAdvancedModeChange={setAdvancedMode}
+                  onRecipeChange={(next, changed) => {
+                    if (changed === "crf") setQualityTier("balanced");
+                    setOverride({ recipe: next, sources: { ...effectiveSources, [changed]: "you" } });
+                  }}
+                  userPresets={userPresets}
+                  onApplyPreset={(preset) => setOverride(applyPreset(preset))}
+                  onDeletePreset={deletePreset}
+                  onSavePreset={(name) => {
+                    void savePreset(name, effectiveRecipe);
+                  }}
+                  metadata={firstProbed}
+                  intentNotes={override ? [] : (recipeResult?.intentNotes ?? [])}
+                />
+                {recipeResult?.error && recipeResult.used === "rule-engine" ? (
+                  <p className="rounded-md bg-warning/10 px-2.5 py-1.5 text-[11px] text-warning" role="status">
+                    AI plan unavailable — used the rule engine ({recipeResult.error})
+                  </p>
+                ) : null}
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground">The plan appears once the first video has been read.</p>
+            )}
+          </Disclosure>
+        </div>
+      </div>
+
+      {/* ── Footer ───────────────────────────────────────────────────────── */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border/70 bg-inspector px-8 py-4">
+        <div className="min-w-0">
+          {working ? (
+            <>
+              <p className="text-[15px] font-medium tabular-nums">
+                Compressing {Math.min(batchFinished + 1, batchRows.length)} of {batchRows.length}
+                <span className="ml-2 text-[13px] font-normal text-muted-foreground">
+                  {formatRemaining(etaFromProgress(batchStartedAtRef.current ?? undefined, batchProgress))} · {Math.round(batchProgress)}%
+                </span>
+              </p>
+              <div
+                className="mt-2 h-1.5 w-72 max-w-full overflow-hidden rounded-full bg-secondary"
+                role="progressbar"
+                aria-label="Folder progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(batchProgress)}
+              >
+                <div className="h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${Math.min(100, batchProgress)}%` }} />
+              </div>
+            </>
+          ) : finishedRun ? (
+            <p className="text-[15px] font-medium tabular-nums">
+              <CircleCheck className="mr-1.5 inline size-4 -translate-y-px text-success" aria-hidden />
+              {formatBytes(savedBytes)} saved across {doneCount} {doneCount === 1 ? "video" : "videos"}
+            </p>
+          ) : (
+            <p className="text-[15px] font-medium tabular-nums">
+              {selectedRows.length} selected
+              {queueCount > 0 && estSaved > 0 ? ` · Estimated savings of ${formatSizeRange(estSaved * 0.8, estSaved * 1.2)}` : ""}
+            </p>
+          )}
+          <p className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+            <Folder className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate" data-selectable>
+              {outputRoot
+                ? `Saved in ${outputRoot.split(/[\\/]/).slice(-2).join("/")}/`
+                : `Copies go in ${pickedDir ? `${folderName}/` : "a "}pixel-pressed-<date>/ — originals stay untouched`}
+            </span>
           </p>
+          {error ? <p className="mt-1 text-xs text-destructive" role="alert">{error}</p> : null}
         </div>
 
-        <div className="press-paper rounded-xl p-4 text-xs text-muted-foreground">
-          <h3 className="text-sm font-medium text-foreground">Savings estimate</h3>
-          <p className="mt-2 tabular-nums text-lg font-semibold text-primary">
-            {totalBytes > 0 ? Math.max(0, Math.round((1 - doneBytes / totalBytes) * 100)) : 0}%
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            based on completed encodes · {doneCount} of {candidates.length} done
-          </p>
+        <div className="flex items-center gap-2">
+          {working ? (
+            <Button variant="secondary" size="lg" onClick={cancelAll}>
+              Stop
+            </Button>
+          ) : (
+            <>
+              {outputRoot ? (
+                <Button variant={finishedRun ? "default" : "secondary"} size="lg" onClick={revealOutput}>
+                  Show in Finder
+                </Button>
+              ) : null}
+              {!finishedRun ? (
+                <Button size="lg" className="min-w-48" onClick={() => void optimizeAll()} disabled={queueCount === 0 || checkUp === "running"}>
+                  {checkUp === "running" ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
+                  {queueCount === 0 ? "Nothing selected" : `Compress ${queueCount} ${queueCount === 1 ? "video" : "videos"}`}
+                </Button>
+              ) : null}
+            </>
+          )}
         </div>
+      </div>
 
-      </aside>
+      {showModelModal ? (
+        <ModelRequiredModal
+          intent={optimizeIntent}
+          onModelReady={() => {
+            setShowModelModal(false);
+            bestEffortRef.current = false;
+            const action = pendingModelActionRef.current;
+            pendingModelActionRef.current = null;
+            action?.();
+          }}
+          onBestEffort={() => {
+            setShowModelModal(false);
+            bestEffortRef.current = true;
+            const action = pendingModelActionRef.current;
+            pendingModelActionRef.current = null;
+            action?.();
+          }}
+          onCancel={() => setShowModelModal(false)}
+        />
+      ) : null}
+
+      {configIndex !== null && candidates[configIndex] ? (() => {
+        const candidate = candidates[configIndex]!;
+        const { recipe: fileRecipe, sources: fileSources } = configFor(configIndex);
+        return (
+          <div role="dialog" aria-modal="true" aria-label={`Settings for ${candidate.name}`} className="fixed inset-0 z-50 flex items-center justify-center">
+            <button aria-label="Close" className="absolute inset-0 cursor-default bg-black/60" onClick={() => setConfigIndex(null)} />
+            <div className="relative mx-4 flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-press-paper-edge bg-popover shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-border/60 px-5 py-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold tracking-tight">Settings for this video</p>
+                  <p className="mt-0.5 truncate text-[12px] text-muted-foreground" title={candidate.filePath}>{candidate.filePath}</p>
+                  {candidate.metadata ? (
+                    <p className="mt-1 text-[11px] tabular-nums text-muted-foreground">
+                      {candidate.metadata.width}×{candidate.metadata.height} · {candidate.metadata.duration.toFixed(1)}s · {candidate.metadata.videoCodec}{candidate.metadata.hasAudio ? " · audio" : ""} · {formatBytes(candidate.size)}
+                    </p>
+                  ) : null}
+                </div>
+                <button type="button" onClick={() => setConfigIndex(null)} aria-label="Close" className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+                  <X className="size-4" aria-hidden />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-5 py-3">
+                {llmStatus.status === "ready" && optimizeIntent.trim() ? (
+                  <p className="mb-2 flex items-start gap-1.5 rounded-md bg-info/10 px-3 py-2 text-[11px] text-info">
+                    <Zap className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                    <span><span className="font-medium">Folder goal:</span> {optimizeIntent}</span>
+                  </p>
+                ) : null}
+                <PlanReview
+                  recipe={fileRecipe}
+                  sources={fileSources}
+                  advancedMode={advancedMode}
+                  onAdvancedModeChange={setAdvancedMode}
+                  onRecipeChange={(next, changed) => {
+                    setCandidates((prev) =>
+                      prev.map((c, i) =>
+                        i === configIndex
+                          ? { ...c, config: { ...next }, configSources: { ...fileSources, [changed]: "you" } }
+                          : c,
+                      ),
+                    );
+                  }}
+                  userPresets={userPresets}
+                  onApplyPreset={(preset) => applyFileConfig(configIndex, applyPreset(preset).recipe, { ...fileSources, targetCodec: "preset", crf: "preset", audioHandling: "preset", subtitleHandling: "preset", outputContainer: "preset", stripMetadata: "preset", faststart: "preset", trimStart: "preset", trimEnd: "preset", targetScale: "preset", twoPass: "preset", preserveKeyframes: "preset" }, false)}
+                  onDeletePreset={deletePreset}
+                  onSavePreset={(name) => { void savePreset(name, fileRecipe); }}
+                  metadata={candidate.metadata ?? null}
+                  intentNotes={[]}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 px-5 py-3">
+                <Button variant="ghost" size="sm" onClick={() => clearFileConfig(configIndex)} disabled={!candidate.config}>
+                  Reset to folder plan
+                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" size="sm" onClick={() => applyFileConfig(configIndex, fileRecipe, fileSources, true)}>
+                    <CheckCheck className="size-3.5" aria-hidden />
+                    Apply to all {candidates.length}
+                  </Button>
+                  <Button size="sm" onClick={() => setConfigIndex(null)}>
+                    Done
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
     </section>
   );
+}
+
+function RowStatus({ candidate, selected, reading }: { candidate: OptimizeCandidate; selected: boolean; reading: boolean }) {
+  switch (candidate.status) {
+    case "encoding":
+      return (
+        <div className="min-w-0 flex-1">
+          <div
+            className="h-1.5 overflow-hidden rounded-full bg-secondary"
+            role="progressbar"
+            aria-label={`Compressing ${candidate.name}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(candidate.progress ?? 0)}
+          >
+            <div className="h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${Math.min(100, candidate.progress ?? 0)}%` }} />
+          </div>
+          <p className="mt-1 text-[11px] tabular-nums text-muted-foreground">
+            {Math.round(candidate.progress ?? 0)}% · {formatRemaining(etaFromProgress(candidate.encodeStartedAt, candidate.progress))}
+          </p>
+        </div>
+      );
+    case "done": {
+      const pct = candidate.size > 0 && candidate.outputBytes !== undefined
+        ? Math.round((1 - candidate.outputBytes / candidate.size) * 100)
+        : null;
+      return (
+        <span className="inline-flex items-center gap-1.5 text-success">
+          <CircleCheck className="size-4" aria-hidden />
+          {pct !== null && pct > 0 ? `${pct}% smaller` : "Done"}
+        </span>
+      );
+    }
+    case "failed":
+      return (
+        <span className="truncate text-destructive" title={candidate.error}>
+          Failed — will retry
+        </span>
+      );
+    case "skipped":
+      return <span className="text-muted-foreground">Stopped</span>;
+    default:
+      return <span className="text-muted-foreground">{selected ? (candidate.metadata || !reading ? "Ready" : "Reading…") : "Skip"}</span>;
+  }
+}
+
+/** "MOV · 1080p" from the extension and the probed short side. */
+function formatLabel(candidate: OptimizeCandidate): string {
+  const ext = (candidate.name.split(".").pop() ?? "").toUpperCase();
+  const m = candidate.metadata;
+  if (!m || !m.width || !m.height) return ext;
+  const short = Math.min(m.width, m.height);
+  const res = short >= 2160 ? "4K" : short >= 1440 ? "1440p" : `${short}p`;
+  return `${ext} · ${res}`;
 }
 
 function ensurePixelPressedRoot(dir: string | null, current: string | null): string {
@@ -1151,14 +1212,4 @@ function joinRelative(root: string, relPath: string, fileName: string): string {
   const rel = relPath.replace(/[\\/]+/g, sep);
   const dir = rel.includes(sep) ? rel.slice(0, rel.lastIndexOf(sep)) : "";
   return dir ? `${root}${sep}${dir}${sep}${fileName}` : `${root}${sep}${fileName}`;
-}
-
-function statusTone(status: OptimizeCandidate["status"]): string {
-  switch (status) {
-    case "done": return "text-success";
-    case "failed": return "text-destructive";
-    case "encoding": return "text-info";
-    case "skipped": return "text-warning";
-    default: return "text-muted-foreground";
-  }
 }

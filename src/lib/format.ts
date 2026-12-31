@@ -11,6 +11,14 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${units[unit]}`;
 }
 
+/** "14–19 MB" when both ends share a unit, otherwise "900 KB–1.1 MB". */
+export function formatSizeRange(low: number, high: number): string {
+  const lo = formatBytes(low);
+  const hi = formatBytes(high);
+  if (lo === hi) return hi;
+  return lo.split(" ")[1] === hi.split(" ")[1] ? `${lo.split(" ")[0]}–${hi}` : `${lo}–${hi}`;
+}
+
 /**
  * ETA from an elapsed wall-clock start and a 0–100 progress percentage.
  * Assumes progress is roughly linear in time (true for ffmpeg's time-based

@@ -41,3 +41,9 @@ export function applyQualityTier(
     };
   });
 }
+
+/** Shift one CRF by the tier offset, clamped to the codec's range. */
+export function shiftCrf(crf: number, codec: PlannedVariant["codec"], tier: QualityTier): number {
+  const [min, max] = crfRange(codec);
+  return Math.min(max, Math.max(min, crf + TIER_OFFSET[tier]));
+}
