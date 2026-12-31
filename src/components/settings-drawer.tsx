@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Cpu, HardDrive, Loader2, RefreshCw, Settings, X, CheckCircle2, AlertCircle, Archive, Download, Upload, FileJson } from "lucide-react";
+import { Cpu, HardDrive, Loader2, RefreshCw, Settings, X, CheckCircle2, AlertCircle, Archive, Download, Upload, FileJson, SunMoon } from "lucide-react";
 
 import { isTauri, cacheStats, clearCache, releaseFlavor, type CacheStats } from "@/lib/tauri";
 import { formatBytes } from "@/lib/format";
 import { EngineCheckCard } from "@/features/status/EngineCheckCard";
 import { AiSettingsCard } from "@/features/settings/AiSettingsCard";
+import { Segmented } from "@/features/compress/studio/controls";
+import { getAppearance, setAppearance, subscribeAppearance, type Appearance } from "@/lib/appearance";
 
 const SECTIONS = [
+  { id: "appearance", label: "Appearance", Icon: SunMoon },
   { id: "engine", label: "Engine", Icon: Cpu },
   { id: "cache", label: "Cache", Icon: HardDrive },
   { id: "updates", label: "Updates", Icon: RefreshCw },
@@ -103,6 +106,8 @@ export function SettingsDrawer() {
                     <EngineCheckCard />
                     <AiSettingsCard />
                   </div>
+                ) : section === "appearance" ? (
+                  <AppearanceSection />
                 ) : section === "cache" ? (
                   <CacheSection />
                 ) : section === "backup" ? (
@@ -118,6 +123,31 @@ export function SettingsDrawer() {
         )
         : null}
     </>
+  );
+}
+
+function AppearanceSection() {
+  const [value, setValue] = useState<Appearance>(getAppearance);
+  useEffect(() => subscribeAppearance(setValue), []);
+  return (
+    <section className="space-y-3 rounded-xl border border-press-paper-edge bg-press-paper p-4">
+      <div>
+        <h3 className="text-sm font-medium">Appearance</h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Follow your Mac, or keep pixel-press light or dark.
+        </p>
+      </div>
+      <Segmented
+        label="Appearance"
+        value={value}
+        options={[
+          { id: "system", label: "System" },
+          { id: "light", label: "Light" },
+          { id: "dark", label: "Dark" },
+        ]}
+        onChange={(next) => setAppearance(next)}
+      />
+    </section>
   );
 }
 

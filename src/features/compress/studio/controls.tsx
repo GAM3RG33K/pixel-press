@@ -33,7 +33,7 @@ export function Segmented<T extends string>({
             className={cn(
               "h-8 rounded-md text-[13px] font-medium transition-colors disabled:opacity-50",
               active
-                ? "bg-accent text-foreground shadow-[0_1px_2px_oklch(0_0_0/0.35),inset_0_0.5px_0_oklch(1_0_0/0.08)]"
+                ? "bg-segment text-foreground shadow-[0_1px_2px_oklch(0_0_0/0.2),0_0_0_0.5px_oklch(0_0_0/0.06)]"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >

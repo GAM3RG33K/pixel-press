@@ -19,15 +19,15 @@ import type { EncodeRecipe, RecipeSources, SourceTag } from "@/lib/ffmpeg/recipe
 import type { UserPreset } from "@/lib/settings";
 
 const SOURCE_META: Record<SourceTag, { label: string; className: string }> = {
-  you: { label: "you", className: "text-emerald-400" },
-  ai: { label: "AI", className: "text-violet-300" },
-  rule: { label: "rule", className: "text-sky-300" },
-  preset: { label: "preset", className: "text-amber-300" },
+  you: { label: "you", className: "text-success" },
+  ai: { label: "AI", className: "text-primary" },
+  rule: { label: "rule", className: "text-info" },
+  preset: { label: "preset", className: "text-warning" },
   default: { label: "default", className: "text-muted-foreground" },
 };
 
 const CONTAINER_CHOICES: { value: EncodeRecipe["outputContainer"]; label: string }[] = [
-  { value: "auto", label: "Auto (MP4 + WebM by default)" },
+  { value: "auto", label: "Auto (one MP4 by default)" },
   { value: "same", label: "Keep source container" },
   { value: "mp4", label: "MP4 (.mp4)" },
   { value: "mkv", label: "Matroska (.mkv)" },
@@ -235,9 +235,9 @@ export function PlanReview({
           {userPresets.map((preset) => (
             <span
               key={preset.id}
-              className="group inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-400"
+              className="group inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[11px] text-success"
             >
-              <button type="button" onClick={() => onApplyPreset(preset)} className="inline-flex items-center gap-1 hover:text-emerald-300" title="Apply preset">
+              <button type="button" onClick={() => onApplyPreset(preset)} className="inline-flex items-center gap-1 hover:brightness-125" title="Apply preset">
                 <Star className="size-3 fill-current" aria-hidden />
                 {preset.name}
               </button>
@@ -245,7 +245,7 @@ export function PlanReview({
                 type="button"
                 onClick={() => onDeletePreset(preset)}
                 aria-label={`Delete preset ${preset.name}`}
-                className="rounded-full p-0.5 text-emerald-500/70 opacity-60 hover:text-emerald-300 hover:opacity-100"
+                className="rounded-full p-0.5 text-success/70 opacity-60 hover:text-success hover:opacity-100"
               >
                 <X className="size-3" aria-hidden />
               </button>

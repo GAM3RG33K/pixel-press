@@ -9,6 +9,7 @@
     "core:default",
     "core:event:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-theme",
     "fs:allow-app-read-recursive",
     "fs:allow-app-write-recursive",
     "dialog:default",

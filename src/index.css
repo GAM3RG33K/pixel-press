@@ -1,7 +1,5 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:is(.dark *));
-
 :root {
   --radius: 0.625rem;
   /* Studio: graphite neutrals, one lavender accent. */
@@ -19,6 +17,8 @@
   --muted-foreground: oklch(0.72 0.01 285);
   --accent: oklch(0.3 0.008 285);
   --accent-foreground: oklch(0.96 0.003 285);
+  /* Selected segment in segmented controls. */
+  --segment: oklch(0.36 0.008 285);
   --destructive: oklch(0.66 0.19 25);
   --destructive-foreground: oklch(0.98 0.005 25);
   --border: oklch(0.31 0.006 285);
@@ -35,6 +35,39 @@
   --press-paper: oklch(0.235 0.006 285);
   --press-paper-edge: oklch(0.32 0.006 285);
   --press-dot: oklch(0.76 0.135 298 / 0.12);
+}
+
+/* Light appearance — follows macOS unless overridden in Settings → Appearance. */
+:root[data-theme="light"] {
+  --background: oklch(0.975 0.002 285);
+  --foreground: oklch(0.22 0.006 285);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.22 0.006 285);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.22 0.006 285);
+  --primary: oklch(0.55 0.2 295);
+  --primary-foreground: oklch(0.99 0.003 295);
+  --secondary: oklch(0.93 0.004 285);
+  --secondary-foreground: oklch(0.22 0.006 285);
+  --muted: oklch(0.94 0.003 285);
+  --muted-foreground: oklch(0.5 0.01 285);
+  --accent: oklch(0.91 0.005 285);
+  --accent-foreground: oklch(0.22 0.006 285);
+  --segment: oklch(1 0 0);
+  --destructive: oklch(0.55 0.2 25);
+  --destructive-foreground: oklch(0.99 0.004 25);
+  --border: oklch(0.89 0.004 285);
+  --input: oklch(0.86 0.005 285);
+  --ring: oklch(0.55 0.2 295);
+  --success: oklch(0.52 0.13 160);
+  --warning: oklch(0.56 0.12 70);
+  --info: oklch(0.5 0.13 245);
+  --titlebar: oklch(0.955 0.003 285);
+  --stage: oklch(0.95 0.003 285);
+  --inspector: oklch(1 0 0);
+  --press-paper: oklch(1 0 0);
+  --press-paper-edge: oklch(0.89 0.004 285);
+  --press-dot: oklch(0.55 0.2 295 / 0.1);
 }
 
 @theme inline {
@@ -56,6 +89,7 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  --color-segment: var(--segment);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
@@ -94,6 +128,10 @@
   html {
     color-scheme: dark;
     overscroll-behavior: none;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
     -webkit-text-size-adjust: 100%;
   }
 

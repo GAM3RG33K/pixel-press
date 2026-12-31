@@ -176,7 +176,7 @@ export function PressDropZone({ onRoute, footer }: { onRoute: (route: PressRoute
       aria-busy={busy}
       className={[
         "relative flex h-full w-full flex-col items-center justify-center rounded-2xl border-[1.5px] border-dashed px-6 text-center transition-colors",
-        dragging ? "border-primary bg-primary/[0.06]" : "border-border",
+        dragging ? "border-primary bg-primary/[0.06]" : "border-foreground/20",
       ].join(" ")}
       onDragOver={(event) => {
         event.preventDefault();

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App";
+import { initAppearance } from "@/lib/appearance";
 import "@fontsource-variable/schibsted-grotesk";
 import "@fontsource-variable/jetbrains-mono";
 import "./index.css";
@@ -13,6 +14,7 @@ async function bootstrap() {
     const { installDevBridge } = await import("@/lib/dev-bridge");
     installDevBridge();
   }
+  initAppearance();
   const container = document.getElementById("root");
   if (!container) {
     throw new Error("Root element #root not found");

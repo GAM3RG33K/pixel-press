@@ -112,7 +112,10 @@ Shipped typeface is **Schibsted Grotesk** (variable, self-hosted via `@fontsourc
 
 ## Colors
 
-Dark-only for now (`color-scheme: dark`); a light appearance is planned. All values are OKLCH, defined once in `src/index.css` (`:root` + `@theme inline` for Tailwind v4).
+Light and dark appearances. Default follows macOS; Settings → Appearance can force Light or Dark (stored locally as `pp.appearance`). Dark tokens live on `:root`, light overrides on `:root[data-theme="light"]`; an inline script in `index.html` sets `data-theme` before first paint, and the native window theme is synced so the titlebar and traffic lights match. All values are OKLCH, defined once in `src/index.css` (`@theme inline` for Tailwind v4).
+
+- **Light palette** — near-white `background` (`oklch(0.975 0.002 285)`), white `inspector`/cards, light-grey `titlebar`/`stage`, deeper violet `primary` (`oklch(0.55 0.2 295)`) with white text, darker semantic colours so text keeps 4.5:1 on white. The video stage stays black in both appearances.
+- **segment** — selected segment of a segmented control: raised grey in dark, white with a hairline shadow in light.
 
 - **Primary (`--primary`, oklch(0.76 0.135 298))** — lavender. The single primary button per view (Compress copy, Show in Finder), focus rings, progress fill, the active drop state.
 - **Window surfaces** — `titlebar` (chrome strip), `stage` (darkest; behind media so the video reads first), `inspector` (one step lighter; settings pane), `background` (home and secondary flows).
@@ -137,6 +140,7 @@ Display/hero tokens added for the revamp: `--text-display` (3.25rem, -0.035em) a
 - **Window**: full-height app (`h-dvh`), no page scroll. Titlebar 44px, drag region; on macOS a 72px left inset clears the traffic lights.
 - **Home**: one full-window dashed drop target. Headline, one-line reassurance, `Choose videos…` (primary) and `Choose folder…` (secondary). Supported formats sit at the bottom.
 - **Studio (single file)**: two columns — stage `minmax(0,1fr)` and inspector 340px (380px at `xl`). Stage: back chevron, filename, `W × H · fps · duration`, then the preview filling the rest. Inspector scrolls; its action footer does not.
+- **Default output**: one universal MP4 (H.264) copy. The Format row offers MP4 · H.264, WebM · VP9, MP4 + WebM, and MP4 · H.265 when the encoder has it.
 - **Inspector order**: title → quality segmented control (Smaller · Balanced · Sharper) → estimated size range + original size → setting rows (Format, Size, Audio, Save to) → Advanced settings disclosure (goal, plan review, presets, encoder list) → pinned primary action. During encode the footer becomes progress + ETA + Cancel. After encode the inspector becomes the result: savings headline, each copy with Show in Finder, "Your original is unchanged", a More disclosure (markup, three-level trial, technical details), then Show in Finder / Adjust settings / Another video.
 - **Folder**: header with back chevron, folder icon, folder name and `N videos · size`; quality segmented control on the right. Video details are read automatically on load. Full-width table: checkbox · file name · format (`MOV · 1080p`) · original · estimate range · status (Ready / progress + ETA / `NN% smaller` / Failed / Skip), with a per-row settings icon on hover and Show in Finder once done. Advanced settings (goal, folder plan) sit under the table. Footer: selection count + estimated savings and the destination folder on the left; `Compress N videos` on the right. While running it shows `Compressing i of n`, ETA and Stop; when finished, total saved and Show in Finder.
 - **Preview**: native `<video>` controls. After encode an Original | Compressed switch overlays the top-left and keeps the playhead. Formats the webview can't decode show a quiet placeholder; compression is unaffected.

@@ -46,7 +46,7 @@ export function MediaPreview({
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-black/60 ring-1 ring-border/60">
+    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-black ring-1 ring-border/60">
       {active && !activeFailed ? (
         <video
           key={active.src}
