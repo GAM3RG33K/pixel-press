@@ -35,6 +35,12 @@ export interface VideoMetadata {
   audioLanguages?: string[];
   /** Subtitle stream summary from ffprobe — drives "keep only <lang>" subtitle handling. */
   subtitleStreams?: SubtitleStream[];
+  /** Color transfer characteristic as reported by ffprobe (e.g. "smpte2084"). */
+  colorTransfer?: string;
+  /** Color primaries as reported by ffprobe (e.g. "bt2020"). */
+  colorPrimaries?: string;
+  /** Color space / matrix as reported by ffprobe (e.g. "bt2020nc"). */
+  colorSpace?: string;
 }
 
 export interface ProgressSample {

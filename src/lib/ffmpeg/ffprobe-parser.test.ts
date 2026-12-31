@@ -38,6 +38,33 @@ const noVideoAudioOnly = JSON.stringify({
 const badJSON = "not valid json {{{";
 
 describe("parseFfprobeJson", () => {
+  it("reads color information from the selected video stream", () => {
+    const raw = JSON.stringify({
+      streams: [
+        { codec_type: "audio", codec_name: "aac" },
+        {
+          codec_type: "video",
+          color_transfer: "smpte2084",
+          color_primaries: "bt2020",
+          color_space: "bt2020nc",
+        },
+        { codec_type: "video", color_transfer: "bt709" },
+      ],
+    });
+    expect(parseFfprobeJson(raw, "sample.mkv", 1024)).toMatchObject({
+      colorTransfer: "smpte2084",
+      colorPrimaries: "bt2020",
+      colorSpace: "bt2020nc",
+    });
+  });
+
+  it("leaves missing color information unset", () => {
+    const result = parseFfprobeJson(realisticH264AACMP4, "sample.mp4", 1024);
+    expect(result).not.toHaveProperty("colorTransfer");
+    expect(result).not.toHaveProperty("colorPrimaries");
+    expect(result).not.toHaveProperty("colorSpace");
+  });
+
   it("parses a realistic H.264 + AAC MP4 JSON", () => {
     const result = parseFfprobeJson(
       realisticH264AACMP4,

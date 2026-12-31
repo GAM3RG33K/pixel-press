@@ -11,6 +11,9 @@ interface FfprobeStream {
   bit_rate?: string;
   duration?: string;
   index?: number;
+  color_transfer?: string;
+  color_primaries?: string;
+  color_space?: string;
   tags?: { language?: string; title?: string };
 }
 
@@ -107,6 +110,9 @@ export function parseFfprobeJson(
   }
   if (audioLanguages.length > 0) metadata.audioLanguages = audioLanguages;
   if (subtitleStreams.length > 0) metadata.subtitleStreams = subtitleStreams;
+  if (video.color_transfer) metadata.colorTransfer = video.color_transfer;
+  if (video.color_primaries) metadata.colorPrimaries = video.color_primaries;
+  if (video.color_space) metadata.colorSpace = video.color_space;
 
   return metadata;
 }
