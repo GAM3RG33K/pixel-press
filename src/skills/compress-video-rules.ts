@@ -66,6 +66,42 @@ export function evaluateRules(
   metadata: VideoMetadata,
   intent?: string,
 ): CompressionPlan {
+  return applySourceCodecRule(evaluateBaseRules(metadata, intent), metadata, intent);
+}
+
+/** Source codecs that pack more picture into each byte than H.264. */
+const EFFICIENT_SOURCE_CODECS: Record<string, string> = {
+  av1: 'AV1',
+  hevc: 'HEVC',
+  h265: 'HEVC',
+};
+
+/**
+ * Rule 0: never step down to H.264 from a newer codec. Re-encoding an AV1
+ * episode to H.264 at CRF 28 made it 44% bigger; H.265 at the same CRF came
+ * out about the same size, and at a lower quality setting it really shrinks.
+ * Asking for H.264 or broad compatibility in the intent keeps H.264.
+ */
+export function applySourceCodecRule(
+  plan: CompressionPlan,
+  metadata: VideoMetadata,
+  intent?: string,
+): CompressionPlan {
+  const source = EFFICIENT_SOURCE_CODECS[(metadata.videoCodec || '').toLowerCase()];
+  if (!source || plan.targetCodec !== 'h264') return plan;
+  if (/h\.?264|x264|avc|universal|compatib/i.test(intent ?? '')) return plan;
+  return {
+    ...plan,
+    targetCodec: 'h265',
+    twoPass: false,
+    ruleSource: `${plan.ruleSource} · ${source} source -> H.265 (H.264 would make it bigger)`,
+  };
+}
+
+function evaluateBaseRules(
+  metadata: VideoMetadata,
+  intent?: string,
+): CompressionPlan {
   // Rule 1: If video is larger than 100MB, compress more aggressively
   if (metadata.fileSize > 100 * 1024 * 1024) {
     return {

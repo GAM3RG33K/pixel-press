@@ -35,6 +35,7 @@ import {
   type NativeStagedInput,
 } from "@/lib/ffmpeg/native-engine";
 import { isHugeFile } from "@/lib/ffmpeg/huge-file";
+import { resolveFallbackCodec } from "@/lib/ffmpeg/encoder-inventory";
 import {
   buildVideoSnippet,
   buildPosterPath,
@@ -458,12 +459,14 @@ export function CompressView({
           const { invoke } = await import("@tauri-apps/api/core");
           outPath = await invoke<string>("next_available_path", { path: `${sourceDir}${sep}${outName}` });
         }
+        // An ffmpeg build without libx265 falls back to H.264 (reported below).
+        const encodeCodec = capabilities ? resolveFallbackCodec(variant.codec, capabilities).codec : variant.codec;
         let done: Awaited<ReturnType<typeof nativeEncodeFile>>;
         try {
           done = await nativeEncodeFile({
             inputPath,
             outputPath: outPath,
-            codec: variant.codec,
+            codec: encodeCodec,
             crf: variant.crf,
             ...(variant.targetScale
               ? {
@@ -509,9 +512,9 @@ export function CompressView({
           path: outPath,
         };
 
-        if (variant.codec !== variant.requestedCodec) {
+        if (encodeCodec !== variant.requestedCodec) {
           setFallbackNotice(
-            `Requested ${variant.requestedCodec.toUpperCase()}, which this build's encoder does not provide — encoded as ${variant.codec.toUpperCase()} instead.`,
+            `Requested ${variant.requestedCodec.toUpperCase()}, which this build's encoder does not provide — encoded as ${encodeCodec.toUpperCase()} instead.`,
           );
         }
 
@@ -520,7 +523,7 @@ export function CompressView({
           inputFileName: file.name,
           inputBytes: sourceSizeRef.current ?? file.size,
           outputBytes: encodedResult.sizeBytes ?? 0,
-          codec: variant.codec,
+          codec: encodeCodec,
           requestedCodec: variant.requestedCodec,
           crf: variant.crf,
           container: variant.container,
@@ -585,7 +588,7 @@ export function CompressView({
       setError(normalized.message);
       setStatus("error");
     }
-  }, [file, metadata, aiMode, override, recipeResult, intentText, qualityTier, variantSelection]);
+  }, [file, metadata, aiMode, override, recipeResult, intentText, qualityTier, variantSelection, capabilities]);
 
   const download = useCallback((output: OutputFile) => {
     // Native: the encoded file is already on disk — reveal it instead of copying into memory.

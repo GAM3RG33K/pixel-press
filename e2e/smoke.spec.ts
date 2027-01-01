@@ -50,6 +50,15 @@ test.describe("the press — unified home", () => {
     await expect(page.getByText(/^\d+ selected/)).toBeVisible();
   });
 
+  test("Smaller quality brings back a video that would only grow at Balanced", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Choose folder…" }).click();
+    await page.getByRole("button", { name: "Use Smaller quality" }).click();
+    await expect(page.getByRole("radio", { name: /Smaller/ })).toBeChecked();
+    await expect(page.getByRole("checkbox", { name: /Include The\.Interview.*AV1/ })).toBeChecked();
+    await expect(page.getByRole("button", { name: "Compress 4 videos" })).toBeVisible();
+  });
+
   test("a video that would grow is unchecked, and a copy that grows is not kept", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: "Choose folder…" }).click();
@@ -59,6 +68,7 @@ test.describe("the press — unified home", () => {
     await expect(av1).not.toBeChecked();
     await expect(page.getByText("Already compact")).toBeVisible();
     await expect(page.getByRole("button", { name: "Compress 3 videos" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Use Smaller quality" })).toBeVisible();
 
     await page.getByRole("button", { name: "Include anyway" }).click();
     await expect(av1).toBeChecked();

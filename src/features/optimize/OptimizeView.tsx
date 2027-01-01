@@ -14,7 +14,9 @@ import {
 } from "lucide-react";
 import type { VideoMetadata } from "@/types/media";
 import { Button } from "@/components/ui/button";
-import { isOutputLargerError, nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
+import { isOutputLargerError, nativeCapabilities, nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
+import { resolveFallbackCodec } from "@/lib/ffmpeg/encoder-inventory";
+import type { EncoderCapabilities } from "@/types/media";
 import { isTauri, tauriApi, checkLlm } from "@/lib/tauri";
 import { parseFfprobeJson } from "@/lib/ffmpeg/ffprobe-parser";
 import { useAiMode } from "@/lib/ai/use-ai-mode";
@@ -109,6 +111,14 @@ export function OptimizeView({
   /** Which growth notices the user has closed. */
   const [dismissedNotices, setDismissedNotices] = useState<{ predicted: boolean; larger: boolean }>({ predicted: false, larger: false });
   const autoSkipAppliedRef = useRef(false);
+  /** Encoders in the native ffmpeg; H.265 falls back to H.264 when missing. */
+  const capabilitiesRef = useRef<EncoderCapabilities | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    nativeCapabilities()
+      .then((caps) => { capabilitiesRef.current = caps; })
+      .catch(() => undefined);
+  }, []);
   const pickedDirRef = useRef<string | null>(null);
   const outputRootRef = useRef<string | null>(null);
   const aiMode = useAiMode();
@@ -539,6 +549,14 @@ export function OptimizeView({
       if (candidate.config || metadata) {
         codec = recipe.targetCodec === "vp9" ? "vp9" : recipe.targetCodec === "h265" ? "h265" : "h264";
         crf = shiftCrf(recipe.crf, codec, qualityTier);
+        const caps = capabilitiesRef.current;
+        if (caps) {
+          const resolvedCodec = resolveFallbackCodec(codec, caps);
+          if (resolvedCodec.fellBack && resolvedCodec.codec !== "av1") {
+            diag.warn("optimize", `${codec} encoder unavailable — using ${resolvedCodec.codec}`, { index });
+            codec = resolvedCodec.codec;
+          }
+        }
       }
       const subIndices =
         recipe.subtitleHandling.mode === "only" && metadata
@@ -795,10 +813,10 @@ export function OptimizeView({
     }
     return effectiveRecipe;
   };
-  const plannedEncodeFor = (c: OptimizeCandidate) => {
+  const plannedEncodeFor = (c: OptimizeCandidate, tier: QualityTier = qualityTier) => {
     const recipe = plannedRecipeFor(c);
     const codec = recipe.targetCodec === "vp9" ? "vp9" : recipe.targetCodec === "h265" ? "h265" : "h264";
-    return { recipe, codec, crf: shiftCrf(recipe.crf, codec, qualityTier) } as const;
+    return { recipe, codec, crf: shiftCrf(recipe.crf, codec, tier) } as const;
   };
   /** Estimated output bytes for one row, shifted by the quality tier. */
   const estimateFor = (c: OptimizeCandidate): number => {
@@ -806,9 +824,9 @@ export function OptimizeView({
     return estimateSizeBytes(c.size, crf, codec);
   };
   /** Whether a new copy of this row would likely be bigger than the original. */
-  const growthFor = (c: OptimizeCandidate): GrowthPrediction | null => {
+  const growthFor = (c: OptimizeCandidate, tier: QualityTier = qualityTier): GrowthPrediction | null => {
     if (!c.metadata) return null;
-    const { recipe, codec, crf } = plannedEncodeFor(c);
+    const { recipe, codec, crf } = plannedEncodeFor(c, tier);
     return predictGrowth(c.metadata, codec, crf, recipe.targetScale);
   };
   const pendingSelected = selectedRows.filter((c) => c.status !== "done");
@@ -840,6 +858,14 @@ export function OptimizeView({
     setCandidates((prev) =>
       prev.map((c) => (predictedRows.some((r) => r.filePath === c.filePath) ? { ...c, selected: true } : c)),
     );
+  /** Rows that would shrink at Smaller quality (only offered when some would). */
+  const shrinkAtSmaller = qualityTier === "smaller" ? [] : predictedRows.filter((c) => !growthFor(c, "smaller")?.likely);
+  const usePredictedAtSmaller = () => {
+    setQualityTier("smaller");
+    setCandidates((prev) =>
+      prev.map((c) => (shrinkAtSmaller.some((r) => r.filePath === c.filePath) ? { ...c, selected: true } : c)),
+    );
+  };
   const retryLargerAtSmaller = () => {
     setQualityTier("smaller");
     setCandidates((prev) =>
@@ -937,10 +963,15 @@ export function OptimizeView({
       {!working && predictedRows.length > 0 && !dismissedNotices.predicted ? (
         <GrowthNotice
           title={`${predictedRows.length} ${predictedRows.length === 1 ? "video" : "videos"} would likely get bigger`}
-          body={`${predictedExample ? growthReason(predictedExample).replace(/;.*$/, "") : "Already compressed efficiently"}, so ${predictedRows.length === 1 ? "it was" : "they were"} left unchecked. If you include ${predictedRows.length === 1 ? "it" : "them"} anyway, any copy that comes out bigger is stopped and deleted.`}
+          body={`${predictedExample ? growthReason(predictedExample).replace(/;.*$/, "") : "Already compressed efficiently"}, so ${predictedRows.length === 1 ? "it was" : "they were"} left unchecked.${shrinkAtSmaller.length > 0 ? ` At Smaller quality ${shrinkAtSmaller.length === predictedRows.length ? (predictedRows.length === 1 ? "it" : "they") : `${shrinkAtSmaller.length} of them`} should shrink, with some loss in detail.` : ""} Any copy that comes out bigger is stopped and deleted.`}
           actions={
             <>
-              <Button size="sm" variant="secondary" onClick={includePredicted}>
+              {shrinkAtSmaller.length > 0 ? (
+                <Button size="sm" variant="secondary" onClick={usePredictedAtSmaller}>
+                  Use Smaller quality
+                </Button>
+              ) : null}
+              <Button size="sm" variant={shrinkAtSmaller.length > 0 ? "ghost" : "secondary"} onClick={includePredicted}>
                 Include anyway
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setDismissedNotices((prev) => ({ ...prev, predicted: true }))}>

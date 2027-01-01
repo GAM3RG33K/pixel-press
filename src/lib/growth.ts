@@ -15,10 +15,14 @@ import type { TargetCodec, VideoMetadata } from "@/types/media";
  * first guess, not exact.
  */
 
-/** Typical bits per pixel at CRF 23 for 1080p content with moderate motion. */
+/**
+ * Typical bits per pixel at CRF 23 for 1080p content with moderate motion.
+ * H.265 measured at ~0.73x H.264's bitrate for the same CRF on an AV1 source
+ * (x265 and x264 CRF scales are not equivalent).
+ */
 const BPP_AT_CRF23: Record<TargetCodec, number> = {
   h264: 0.05,
-  h265: 0.031,
+  h265: 0.036,
   vp9: 0.033,
   av1: 0.025,
 };

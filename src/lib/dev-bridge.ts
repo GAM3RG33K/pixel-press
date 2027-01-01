@@ -44,7 +44,7 @@ export function installDevBridge(): void {
           avg_frame_rate: "24000/1001",
           r_frame_rate: "24000/1001",
           pix_fmt: "yuv420p",
-          bit_rate: efficient ? "700000" : "1600000",
+          bit_rate: efficient ? "520000" : "1600000",
         },
         {
           index: 1,
@@ -69,8 +69,8 @@ export function installDevBridge(): void {
       format: {
         format_name: "matroska,webm",
         duration: String(400 + (seed % 900)),
-        bit_rate: efficient ? "828000" : "1600000",
-        size: efficient ? String(Math.round((828_000 * (400 + (seed % 900))) / 8)) : "900000000",
+        bit_rate: efficient ? "600000" : "1600000",
+        size: efficient ? String(Math.round((600_000 * (400 + (seed % 900))) / 8)) : "900000000",
       },
     });
 
