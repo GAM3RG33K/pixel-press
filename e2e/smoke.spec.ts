@@ -42,13 +42,34 @@ test.describe("the press — unified home", () => {
     await page.goto("/");
     await page.getByRole("button", { name: "Choose folder…" }).click();
     await expect(page.getByRole("heading", { name: "Movies" })).toBeVisible();
-    await expect(page.getByRole("checkbox", { name: "Select all videos" })).toBeChecked();
     const compress = page.getByRole("button", { name: /^Compress \d+ videos?$/ });
     await expect(compress).toBeEnabled();
     const first = page.getByRole("checkbox", { name: /^Include / }).first();
     await first.uncheck();
     await expect(page.getByRole("checkbox", { name: "Select all videos" })).not.toBeChecked();
     await expect(page.getByText(/^\d+ selected/)).toBeVisible();
+  });
+
+  test("a video that would grow is unchecked, and a copy that grows is not kept", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Choose folder…" }).click();
+    await expect(page.getByText("1 video would likely get bigger")).toBeVisible();
+    await expect(page.getByText(/Already compressed with AV1/)).toBeVisible();
+    const av1 = page.getByRole("checkbox", { name: /Include The\.Interview.*AV1/ });
+    await expect(av1).not.toBeChecked();
+    await expect(page.getByText("Already compact")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Compress 3 videos" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Include anyway" }).click();
+    await expect(av1).toBeChecked();
+    await page.getByRole("button", { name: "Compress 4 videos" }).click();
+
+    await expect(page.getByText("1 copy was bigger than the original")).toBeVisible();
+    await expect(page.getByText("Kept original")).toBeVisible();
+    await expect(page.getByText(/1 kept as-is/)).toBeVisible();
+    await page.getByRole("button", { name: "Retry at Smaller quality" }).click();
+    await expect(page.getByRole("radio", { name: /Smaller/ })).toBeChecked();
+    await expect(page.getByRole("button", { name: "Compress 1 video" })).toBeVisible();
   });
 
   test("no workbench tabs exist anymore", async ({ page }) => {

@@ -226,8 +226,31 @@ export interface NativeEncodeFileOptions {
   trimStart?: number;
   trimEnd?: number;
   durationSeconds: number;
+  /** Stop and delete the copy once it is on track to exceed this many bytes (usually the source size). */
+  maxOutputBytes?: number;
   signal?: AbortSignal;
   onProgress?: (progress: number) => void;
+}
+
+/**
+ * Thrown when an encode was stopped, and its output deleted, because the copy
+ * would have been larger than the original.
+ */
+export class OutputLargerError extends Error {
+  override readonly name = "OutputLargerError";
+  constructor(
+    readonly limitBytes: number,
+    /** Estimated (or final) size of the copy that was discarded. */
+    readonly projectedBytes: number,
+    /** Encode progress (0–100) when it was stopped; 100 means it finished first. */
+    readonly stoppedAtProgress: number,
+  ) {
+    super("The compressed copy would be larger than the original, so it was not kept.");
+  }
+}
+
+export function isOutputLargerError(value: unknown): value is OutputLargerError {
+  return value instanceof OutputLargerError;
 }
 
 export interface NativeEncodeFileResult {
@@ -292,7 +315,15 @@ export async function nativeEncodeFile(options: NativeEncodeFileOptions): Promis
     }
   }
 
-  let result: { duration_ms: number; exit_code: number; size_bytes: number; log_tail: string[] };
+  let result: {
+    duration_ms: number;
+    exit_code: number;
+    size_bytes: number;
+    log_tail: string[];
+    exceeded_limit?: boolean;
+    projected_bytes?: number;
+    stopped_at_progress?: number;
+  };
   try {
     result = await invoke("encode_video", {
       request: {
@@ -302,6 +333,9 @@ export async function nativeEncodeFile(options: NativeEncodeFileOptions): Promis
         duration_seconds: options.durationSeconds,
         request_id: requestId,
         delete_input: false,
+        ...(options.maxOutputBytes && options.maxOutputBytes > 0
+          ? { max_output_bytes: Math.floor(options.maxOutputBytes) }
+          : {}),
       },
     });
   } finally {
@@ -311,6 +345,20 @@ export async function nativeEncodeFile(options: NativeEncodeFileOptions): Promis
 
   if (options.signal?.aborted) {
     throw new DOMException("Aborted", "AbortError");
+  }
+  if (result.exceeded_limit) {
+    diag.info("native-engine", "copy would be larger than the original — stopped and discarded", {
+      outputPath: options.outputPath,
+      limitBytes: options.maxOutputBytes,
+      projectedBytes: result.projected_bytes,
+      stoppedAtProgress: result.stopped_at_progress,
+      durationMs: result.duration_ms,
+    });
+    throw new OutputLargerError(
+      options.maxOutputBytes ?? 0,
+      result.projected_bytes ?? 0,
+      result.stopped_at_progress ?? 100,
+    );
   }
   if (result.exit_code !== 0) {
     diag.error("native-engine", `native ffmpeg exited ${result.exit_code}`, {

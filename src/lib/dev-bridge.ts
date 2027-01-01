@@ -28,19 +28,23 @@ export function installDevBridge(): void {
     return Math.abs(hash);
   };
 
-  const ffprobeJson = (seed: number): string =>
+  // Paths mentioning AV1 probe as an already-efficient low-bitrate AV1 file, so
+  // the "copy would be bigger" paths can be exercised in the browser.
+  const isEfficientSource = (path: string) => /av1/i.test(path);
+
+  const ffprobeJson = (seed: number, efficient = false): string =>
     JSON.stringify({
       streams: [
         {
           index: 0,
           codec_type: "video",
-          codec_name: "h264",
+          codec_name: efficient ? "av1" : "h264",
           width: 1920,
           height: 800,
           avg_frame_rate: "24000/1001",
           r_frame_rate: "24000/1001",
           pix_fmt: "yuv420p",
-          bit_rate: "1600000",
+          bit_rate: efficient ? "700000" : "1600000",
         },
         {
           index: 1,
@@ -65,8 +69,8 @@ export function installDevBridge(): void {
       format: {
         format_name: "matroska,webm",
         duration: String(400 + (seed % 900)),
-        bit_rate: "1600000",
-        size: "900000000",
+        bit_rate: efficient ? "828000" : "1600000",
+        size: efficient ? String(Math.round((828_000 * (400 + (seed % 900))) / 8)) : "900000000",
       },
     });
 
@@ -124,7 +128,7 @@ export function installDevBridge(): void {
       case "get_app_config_dir":
         return "/tmp/pixel-press-dev";
       case "ffprobe_json":
-        return ffprobeJson(hashString(String(args?.inputPath ?? "file")));
+        return ffprobeJson(hashString(String(args?.inputPath ?? "file")), isEfficientSource(String(args?.inputPath ?? "")));
       case "ffprobe_bytes":
         return ffprobeJson(hashString(String(args?.fileName ?? "file")));
       case "plugin:fs|create": {
@@ -192,7 +196,7 @@ export function installDevBridge(): void {
       case "encode_paths":
         return { input_path: "/tmp/pixel-press-dev/in.mkv", output_path: "/tmp/pixel-press-dev/out.mp4" };
       case "encode_video": {
-        const request = (args?.request ?? {}) as { request_id?: string };
+        const request = (args?.request ?? {}) as { request_id?: string; input_path?: string; max_output_bytes?: number };
         const requestId = request.request_id ?? "dev";
         const listeners = eventListeners.get("encode-progress");
         if (listeners) {
@@ -201,6 +205,19 @@ export function installDevBridge(): void {
               listener({ event: "encode-progress", id: requestId, payload: { requestId, progress } });
             }
           }
+        }
+        if (request.max_output_bytes && isEfficientSource(request.input_path ?? "")) {
+          const limit = request.max_output_bytes;
+          return {
+            duration_ms: 400,
+            exit_code: -1,
+            size_bytes: 0,
+            log_tail: [],
+            exceeded_limit: true,
+            observed_bytes: Math.round(limit * 0.3),
+            projected_bytes: Math.round(limit * 1.44),
+            stopped_at_progress: 20,
+          };
         }
         return { duration_ms: 900, exit_code: 0, size_bytes: 180_000_000, log_tail: ["frame=2400 fps=30", "speed=1x"] };
       }
@@ -228,7 +245,8 @@ export function installDevBridge(): void {
       case "pick_folder":
         return "/stub/Movies";
       case "pick_videos":
-        return ["/stub/Movies/Sunset ridge.mp4"];
+        // Tests can point the picker at another stub file (e.g. an AV1 one).
+        return [window.localStorage.getItem("pp.dev.pickVideo") ?? "/stub/Movies/Sunset ridge.mp4"];
       case "allow_file_path":
         return true;
       case "read_file_text":

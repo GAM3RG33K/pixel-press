@@ -33,6 +33,11 @@ pub struct EncodeRequest {
     /// Defaults to true (temp input flow). Set false when the input is a user's real file.
     #[serde(default = "default_delete_input")]
     pub delete_input: Option<bool>,
+    /// When set, the encode is stopped and the output deleted as soon as the
+    /// copy is on track to be larger than this many bytes (usually the
+    /// source size), so a copy that would grow is never kept.
+    #[serde(default)]
+    pub max_output_bytes: Option<u64>,
 }
 
 fn default_delete_input() -> Option<bool> {
@@ -45,6 +50,46 @@ pub struct EncodeResultJson {
     pub exit_code: i32,
     pub size_bytes: u64,
     pub log_tail: Vec<String>,
+    /// True when the encode was stopped (or its output removed) because the
+    /// copy would have been larger than `max_output_bytes`.
+    pub exceeded_limit: bool,
+    /// Bytes written when the encode stopped, or the final size.
+    pub observed_bytes: u64,
+    /// Estimated final size when the encode was stopped early.
+    pub projected_bytes: u64,
+    /// Encode progress (0-100) when the size check tripped.
+    pub stopped_at_progress: f64,
+}
+
+/// Progress (percent) after which the projected final size is considered.
+const PROJECTION_MIN_PROGRESS: f64 = 20.0;
+
+/// How far the projection must overshoot the limit before stopping early.
+/// Openings are often busier than the rest (a 31-minute episode projected
+/// 22% high at 20%), so the margin starts wide and narrows as the encode
+/// goes on. The hard limit (bytes already written) always applies.
+fn projection_margin(progress: f64) -> f64 {
+    1.1 + 0.4 * (1.0 - progress / 100.0)
+}
+
+/// Decides whether an in-flight encode should stop because its copy will be
+/// larger than `limit`. Returns the projected final size when it should.
+pub(crate) fn exceeds_limit(written: u64, progress: f64, limit: u64) -> Option<u64> {
+    if written > limit {
+        let projected = if progress > 0.0 {
+            (written as f64 / (progress / 100.0)) as u64
+        } else {
+            written
+        };
+        return Some(projected.max(written));
+    }
+    if (PROJECTION_MIN_PROGRESS..100.0).contains(&progress) {
+        let projected = written as f64 / (progress / 100.0);
+        if projected > limit as f64 * projection_margin(progress) {
+            return Some(projected as u64);
+        }
+    }
+    None
 }
 
 fn children() -> &'static Mutex<HashMap<String, std::process::Child>> {
@@ -181,7 +226,11 @@ pub async fn encode_video(
 
     let app_for_progress = app.clone();
     let progress_request_id = request_id.clone();
-    let progress_handle = std::thread::spawn(move || {
+    let max_output_bytes = request.max_output_bytes;
+    // (observed bytes, projected bytes, progress) when the size guard trips.
+    let progress_handle = std::thread::spawn(move || -> Option<(u64, u64, f64)> {
+        let mut progress = 0.0_f64;
+        let mut tripped: Option<(u64, u64, f64)> = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(value) = line
                 .strip_prefix("out_time_us=")
@@ -190,15 +239,26 @@ pub async fn encode_video(
                 if let Ok(micros) = value.trim().parse::<i64>() {
                     if duration > 0.0 {
                         let seconds = micros as f64 / 1_000_000.0;
-                        let progress = ((seconds / duration) * 100.0).clamp(0.0, 100.0);
+                        progress = ((seconds / duration) * 100.0).clamp(0.0, 100.0);
                         let _ = app_for_progress.emit(
                             "encode-progress",
                             serde_json::json!({ "requestId": progress_request_id, "progress": progress }),
                         );
                     }
                 }
+            } else if let Some(value) = line.strip_prefix("total_size=") {
+                if let (Some(limit), Ok(written), None) =
+                    (max_output_bytes, value.trim().parse::<u64>(), tripped)
+                {
+                    if let Some(projected) = exceeds_limit(written, progress, limit) {
+                        tripped = Some((written, projected, progress));
+                        // Stop ffmpeg now; the wait loop sees the child gone.
+                        let _ = abort_encode(progress_request_id.clone());
+                    }
+                }
             }
         }
+        tripped
     });
 
     // Wait for the child while holding it out of the registry when finished.
@@ -234,7 +294,7 @@ pub async fn encode_video(
         }
     }
 
-    let _ = progress_handle.join();
+    let tripped = progress_handle.join().unwrap_or(None);
     let log_tail = log_handle.join().unwrap_or_default();
 
     // Best-effort cleanup of the input temp file; the output is left for the frontend.
@@ -245,11 +305,35 @@ pub async fn encode_video(
     let size_bytes = std::fs::metadata(&request.output_path)
         .map(|m| m.len())
         .unwrap_or(0);
+    let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
+
+    // A copy that ended up (or was heading to be) larger than the limit is never kept.
+    let finished_too_big = exit_code == 0
+        && request.max_output_bytes.is_some_and(|limit| size_bytes > limit);
+    if tripped.is_some() || finished_too_big {
+        let _ = std::fs::remove_file(&request.output_path);
+        let (observed, projected, at) = tripped.unwrap_or((size_bytes, size_bytes, 100.0));
+        return Ok(EncodeResultJson {
+            duration_ms: started.elapsed().as_millis() as u64,
+            exit_code,
+            size_bytes: 0,
+            log_tail,
+            exceeded_limit: true,
+            observed_bytes: observed,
+            projected_bytes: projected,
+            stopped_at_progress: at,
+        });
+    }
+
     Ok(EncodeResultJson {
         duration_ms: started.elapsed().as_millis() as u64,
-        exit_code: status.and_then(|s| s.code()).unwrap_or(-1),
+        exit_code,
         size_bytes,
         log_tail,
+        exceeded_limit: false,
+        observed_bytes: size_bytes,
+        projected_bytes: size_bytes,
+        stopped_at_progress: 100.0,
     })
 }
 
@@ -293,4 +377,31 @@ pub fn cleanup_encode_dir(path: String) -> Result<bool, String> {
         return Ok(true);
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exceeds_limit;
+
+    #[test]
+    fn hard_limit_trips_as_soon_as_written_bytes_pass_it() {
+        assert!(exceeds_limit(1_001, 5.0, 1_000).is_some());
+        assert!(exceeds_limit(1_000, 5.0, 1_000).is_none());
+    }
+
+    #[test]
+    fn projection_waits_for_enough_progress() {
+        // 30% of the limit after 10% of the video projects 3x, but too early to trust.
+        assert!(exceeds_limit(300, 10.0, 1_000).is_none());
+        // At 25% progress the projection (1.5x) clears the 1.4x margin.
+        assert_eq!(exceeds_limit(375, 25.0, 1_000), Some(1_500));
+    }
+
+    #[test]
+    fn projection_needs_a_clear_margin() {
+        // Projected 1.3x at 25%: could still settle under the limit, keep going.
+        assert!(exceeds_limit(325, 25.0, 1_000).is_none());
+        // Projected 1.3x at 75%: the margin has narrowed to 1.2x, stop.
+        assert!(exceeds_limit(975, 75.0, 1_000).is_some());
+    }
 }

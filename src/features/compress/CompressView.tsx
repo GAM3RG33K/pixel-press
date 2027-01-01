@@ -10,6 +10,7 @@ import {
   Clipboard,
   Loader2,
   Info,
+  AlertTriangle,
   Zap,
 } from "lucide-react";
 import type { EncoderCapabilities, VideoMetadata } from "@/types/media";
@@ -20,11 +21,13 @@ import { MediaPreview, type PreviewSource } from "@/features/compress/studio/Med
 import { Disclosure, InfoRow, Segmented, SettingRow } from "@/features/compress/studio/controls";
 import { QUALITY_TIERS, applyQualityTier, type QualityTier } from "@/lib/quality-tier";
 import { Marquee } from "@/components/marquee";
+import { cn } from "@/lib/utils";
 import {
   nativeStageInput,
   nativeProbeStaged,
   nativeCapabilities,
   nativeEncodeFile,
+  isOutputLargerError,
   nativeOutPath,
   nativeOutCachePath,
   nativeProbePath,
@@ -56,6 +59,7 @@ import { diag, captureError } from "@/lib/diagnostics";
 import { etaFromProgress, formatBytes, formatRemaining, formatSizeRange } from "@/lib/format";
 import { logBeforeAfter } from "@/lib/compare-log";
 import { CompressionStat } from "@/components/compression-stat";
+import { expectedOutputBytes, growthReason, predictGrowth } from "@/lib/growth";
 
 interface OutputFile {
   label: string;
@@ -88,6 +92,8 @@ export function CompressView({
   const [progress, setProgress] = useState(0);
   const encodeStartedAtRef = useRef<number | null>(null);
   const [outputs, setOutputs] = useState<OutputFile[]>([]);
+  /** Copies stopped and deleted because they were heading past the original's size. */
+  const [discarded, setDiscarded] = useState<{ label: string; projectedBytes: number }[]>([]);
   const [copied, setCopied] = useState<"html" | "jsx" | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -274,6 +280,7 @@ export function CompressView({
     setSourcePath(null);
     sourceSizeRef.current = null;
     setOutputs([]);
+    setDiscarded([]);
     setError(null);
     setProgress(0);
     setStatus("probing");
@@ -377,6 +384,7 @@ export function CompressView({
     setError(null);
     setProgress(0);
     setOutputs([]);
+    setDiscarded([]);
     setFallbackNotice(null);
 
     abortRef.current?.abort();
@@ -413,6 +421,9 @@ export function CompressView({
       metadata.fileSize,
     );
       let taskId: string | null = null;
+    setDiscarded([]);
+    const discardedNow: { label: string; projectedBytes: number }[] = [];
+    const sourceLimit = sourceSizeRef.current || metadata.fileSize || file.size || 0;
     try {
       const encoded: OutputFile[] = [];
 
@@ -447,32 +458,48 @@ export function CompressView({
           const { invoke } = await import("@tauri-apps/api/core");
           outPath = await invoke<string>("next_available_path", { path: `${sourceDir}${sep}${outName}` });
         }
-        const done = await nativeEncodeFile({
-          inputPath,
-          outputPath: outPath,
-          codec: variant.codec,
-          crf: variant.crf,
-          ...(variant.targetScale
-            ? {
-                width: variant.targetScale.width,
-                height: variant.targetScale.height,
-              }
-            : {}),
-          stripAudio: recipe.audioHandling === "strip",
-          audioHandling: recipe.audioHandling,
-          subtitleHandling: recipe.subtitleHandling,
-          ...(subIndices !== undefined ? { subtitleStreamIndices: subIndices } : {}),
-          stripMetadata: recipe.stripMetadata,
-          ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
-          ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
-          faststart: recipe.faststart && (variant.container === "mp4" || variant.container === "mov"),
-          durationSeconds: effectiveDuration,
-          onProgress: (p) => {
-            setProgress(p);
-            updateTask(currentTaskId, { progress: p, stage: `${variant.label} · encoding` });
-          },
-          signal: abortRef.current.signal,
-        });
+        let done: Awaited<ReturnType<typeof nativeEncodeFile>>;
+        try {
+          done = await nativeEncodeFile({
+            inputPath,
+            outputPath: outPath,
+            codec: variant.codec,
+            crf: variant.crf,
+            ...(variant.targetScale
+              ? {
+                  width: variant.targetScale.width,
+                  height: variant.targetScale.height,
+                }
+              : {}),
+            stripAudio: recipe.audioHandling === "strip",
+            audioHandling: recipe.audioHandling,
+            subtitleHandling: recipe.subtitleHandling,
+            ...(subIndices !== undefined ? { subtitleStreamIndices: subIndices } : {}),
+            stripMetadata: recipe.stripMetadata,
+            ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
+            ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
+            faststart: recipe.faststart && (variant.container === "mp4" || variant.container === "mov"),
+            durationSeconds: effectiveDuration,
+            onProgress: (p) => {
+              setProgress(p);
+              updateTask(currentTaskId, { progress: p, stage: `${variant.label} · encoding` });
+            },
+            // Never keep a copy that is bigger than the original.
+            ...(sourceLimit > 0 ? { maxOutputBytes: sourceLimit } : {}),
+            signal: abortRef.current.signal,
+          });
+        } catch (encodeError) {
+          if (!isOutputLargerError(encodeError)) throw encodeError;
+          diag.info("compress", `copy would be larger than the original — discarded: ${variant.label}`, {
+            sourceBytes: sourceLimit,
+            projectedBytes: encodeError.projectedBytes,
+            stoppedAtProgress: encodeError.stoppedAtProgress,
+          });
+          discardedNow.push({ label: variant.label, projectedBytes: encodeError.projectedBytes });
+          completeTask(currentTaskId);
+          setProgress(0);
+          continue;
+        }
         const encodedResult = {
           data: undefined as undefined,
           outputFileName: outName,
@@ -537,6 +564,7 @@ export function CompressView({
         crf: recipe.crf,
       });
       setOutputs(encoded);
+      setDiscarded(discardedNow);
       setStatus("done");
     } catch (caught) {
       const aborted =
@@ -684,6 +712,13 @@ export function CompressView({
 
   const variants = variantSet?.variants ?? [];
   const estimateBytes = variants[0]?.estimatedSizeBytes ?? 0;
+  const growth = metadata && variants[0]
+    ? predictGrowth(metadata, variants[0].codec, variants[0].crf, variants[0].targetScale)
+    : null;
+  const grownEstimate = growth?.likely && metadata
+    ? expectedOutputBytes(growth, metadata.duration, resolvedRecipe.audioHandling === "strip" ? 0 : metadata.audioBitrate ?? 0)
+    : 0;
+  const shownEstimate = grownEstimate || estimateBytes;
 
   type FormatId = "both" | "mp4-h264" | "webm-vp9" | "mp4-h265";
   const formatValue: FormatId =
@@ -749,6 +784,7 @@ export function CompressView({
     setFile(null);
     setMetadata(null);
     setOutputs([]);
+    setDiscarded([]);
     setError(null);
     setFallbackNotice(null);
     setQualityTier("balanced");
@@ -840,7 +876,42 @@ export function CompressView({
 
       {/* ── Inspector ────────────────────────────────────────────────────── */}
       <aside aria-label="Compression settings" className="flex min-h-0 flex-col border-l border-border/70 bg-inspector">
-        {status === "done" && outputs.length > 0 ? (
+        {status === "done" && outputs.length === 0 && discarded.length > 0 ? (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-6">
+              <p className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                <AlertTriangle className="size-5 text-warning" aria-hidden />
+                Kept your original
+              </p>
+              <p className="mt-5 text-[34px] font-semibold leading-none tracking-tight">No smaller copy</p>
+              <p className="mt-3 text-[13px] text-muted-foreground" data-selectable>
+                The copy was heading for about {formatBytes(Math.max(...discarded.map((d) => d.projectedBytes)))}, bigger than the
+                original’s {formatBytes(sourceBytes)}, so it was stopped and deleted. Nothing was saved and your original is unchanged.
+              </p>
+              <p className="mt-3 text-[13px] text-muted-foreground">
+                {growth?.newerSourceCodec
+                  ? `This video is already compressed with ${growth.newerSourceCodec}, which packs more into each byte than ${resolvedRecipe.targetCodec === "h265" ? "H.265" : resolvedRecipe.targetCodec === "vp9" ? "VP9" : "H.264"}. `
+                  : "This video is already compressed efficiently. "}
+                A lower quality setting or a smaller frame size may still shrink it.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 border-t border-border/70 p-6">
+              {qualityTier !== "smaller" ? (
+                <Button size="lg" className="w-full text-[15px]" onClick={() => { setQualityTier("smaller"); setDiscarded([]); setStatus("ready"); }}>
+                  Try Smaller quality
+                </Button>
+              ) : null}
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="secondary" onClick={() => { setDiscarded([]); setStatus("ready"); }}>
+                  Adjust settings
+                </Button>
+                <Button variant="secondary" onClick={() => { clearSelection(); onBack?.(); }}>
+                  Another video
+                </Button>
+              </div>
+            </div>
+          </>
+        ) : status === "done" && outputs.length > 0 ? (
           <>
             <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4 pt-6">
               <p className="flex items-center gap-2 text-lg font-semibold tracking-tight">
@@ -885,6 +956,11 @@ export function CompressView({
               </p>
               {fallbackNotice ? (
                 <p className="mt-3 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="status">{fallbackNotice}</p>
+              ) : null}
+              {discarded.length > 0 ? (
+                <p className="mt-3 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="status">
+                  Skipped {discarded.map((d) => d.label).join(", ")}: that copy would have been bigger than the original, so it was deleted.
+                </p>
               ) : null}
 
               <div className="mt-6 border-t border-border/70 pt-2">
@@ -993,15 +1069,26 @@ export function CompressView({
 
                 <div className="mt-6">
                   <p className="text-[13px] text-muted-foreground">Estimated size</p>
-                  <p className="mt-1 text-[34px] font-semibold leading-none tracking-tight tabular-nums" aria-live="polite">
-                    {metadata && estimateBytes > 0
-                      ? formatSizeRange(estimateBytes * 0.8, estimateBytes * 1.2)
+                  <p
+                    className={cn("mt-1 text-[34px] font-semibold leading-none tracking-tight tabular-nums", grownEstimate > 0 && "text-warning")}
+                    aria-live="polite"
+                  >
+                    {metadata && shownEstimate > 0
+                      ? formatSizeRange(shownEstimate * 0.8, shownEstimate * 1.2)
                       : "—"}
                   </p>
                   <p className="mt-2 text-[13px] text-muted-foreground tabular-nums">
                     Original {formatBytes(sourceBytes)}
                     {variants.length > 1 ? ` · plus a WebM copy (~${formatBytes(variants[1]!.estimatedSizeBytes)})` : ""}
                   </p>
+                  {growth?.likely ? (
+                    <p className="mt-3 flex items-start gap-2 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" role="status">
+                      <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden />
+                      <span>
+                        {growthReason(growth)} Try Smaller quality or a smaller size. If the copy comes out bigger anyway, it is stopped and deleted.
+                      </span>
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="mt-5 border-t border-border/70 pt-2">

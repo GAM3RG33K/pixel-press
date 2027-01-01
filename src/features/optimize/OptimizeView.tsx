@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  AlertTriangle,
   CheckCheck,
   ChevronLeft,
   CircleCheck,
@@ -13,7 +14,7 @@ import {
 } from "lucide-react";
 import type { VideoMetadata } from "@/types/media";
 import { Button } from "@/components/ui/button";
-import { nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
+import { isOutputLargerError, nativeEncodeFile } from "@/lib/ffmpeg/native-engine";
 import { isTauri, tauriApi, checkLlm } from "@/lib/tauri";
 import { parseFfprobeJson } from "@/lib/ffmpeg/ffprobe-parser";
 import { useAiMode } from "@/lib/ai/use-ai-mode";
@@ -33,7 +34,15 @@ import { QUALITY_TIERS, shiftCrf, type QualityTier } from "@/lib/quality-tier";
 import { logBeforeAfter } from "@/lib/compare-log";
 import { registerTask, updateTask, completeTask, failTask, cancelTask } from "@/lib/tasks/registry";
 import { estimateSizeBytes } from "@/lib/workflow";
-import { parseIntentConstraints, resolveOutputContainer, extensionFor } from "@/lib/ffmpeg/recipe";
+import {
+  applyIntentConstraints,
+  parseIntentConstraints,
+  recipeFromPlan,
+  resolveOutputContainer,
+  extensionFor,
+} from "@/lib/ffmpeg/recipe";
+import { evaluateRules } from "@/skills/compress-video-rules";
+import { growthReason, predictGrowth, type GrowthPrediction } from "@/lib/growth";
 
 interface OptimizeCandidate {
   /** Browser flow only: the picked File. */
@@ -52,7 +61,12 @@ interface OptimizeCandidate {
   kind: "video" | "source-ref";
   /** Optional metadata if we probed this file. */
   metadata?: VideoMetadata | undefined;
-  status: "pending" | "encoding" | "done" | "failed" | "skipped";
+  /** "larger": the copy was heading past the original's size, so it was stopped and deleted. */
+  status: "pending" | "encoding" | "done" | "failed" | "skipped" | "larger";
+  /** Projected size of the discarded copy when status is "larger". */
+  largerBytes?: number | undefined;
+  /** Unchecked automatically because a new copy would likely be bigger. */
+  autoSkipped?: boolean | undefined;
   /** 0–100 while encoding (real-time from encoder output). */
   progress?: number | undefined;
   /** When the current encode started (for remaining-time estimates). */
@@ -92,6 +106,9 @@ export function OptimizeView({
   const [pickedDir, setPickedDir] = useState<string | null>(null);
   const [qualityTier, setQualityTier] = useState<QualityTier>("balanced");
   const [outputRoot, setOutputRoot] = useState<string | null>(null);
+  /** Which growth notices the user has closed. */
+  const [dismissedNotices, setDismissedNotices] = useState<{ predicted: boolean; larger: boolean }>({ predicted: false, larger: false });
+  const autoSkipAppliedRef = useRef(false);
   const pickedDirRef = useRef<string | null>(null);
   const outputRootRef = useRef<string | null>(null);
   const aiMode = useAiMode();
@@ -147,6 +164,8 @@ export function OptimizeView({
     });
     bulkCancelledRef.current = false;
     setCheckUp("idle");
+    autoSkipAppliedRef.current = false;
+    setDismissedNotices({ predicted: false, larger: false });
     setCandidates(built);
   }, []);
 
@@ -180,6 +199,8 @@ export function OptimizeView({
     }
     bulkCancelledRef.current = false;
     setCheckUp("idle");
+    autoSkipAppliedRef.current = false;
+    setDismissedNotices({ predicted: false, larger: false });
     setCandidates(built);
   }, []);
 
@@ -583,6 +604,8 @@ export function OptimizeView({
           ...(recipe.trimStart !== undefined ? { trimStart: recipe.trimStart } : {}),
           ...(recipe.trimEnd !== undefined ? { trimEnd: recipe.trimEnd } : {}),
           faststart,
+          // Never keep a copy that is bigger than the original.
+          maxOutputBytes: candidate.size,
           signal: abortRef.current.signal,
           onProgress: setItemProgress,
         });
@@ -621,6 +644,26 @@ export function OptimizeView({
       }
 
     } catch (caught) {
+      if (isOutputLargerError(caught)) {
+        diag.info("optimize", "copy would be larger than the original — kept the original", {
+          index,
+          sourceBytes: candidate.size,
+          projectedBytes: caught.projectedBytes,
+          stoppedAtProgress: caught.stoppedAtProgress,
+        });
+        setCandidates((prev) =>
+          prev.map((c, i) =>
+            i === index ? { ...c, status: "larger" as const, progress: undefined, largerBytes: caught.projectedBytes } : c,
+          ),
+        );
+        setDismissedNotices((prev) => ({ ...prev, larger: false }));
+        if (batchTaskRef.current) {
+          batchDoneRef.current += 1;
+        } else if (singleTaskId) {
+          completeTask(singleTaskId);
+        }
+        return;
+      }
       const aborted =
         (caught instanceof DOMException && caught.name === "AbortError") ||
         (caught instanceof Error && /abort/i.test(caught.message));
@@ -725,11 +768,11 @@ export function OptimizeView({
   const selectedRows = candidates.filter(isSelected);
   const queueCount = selectedRows.filter((c) => c.status === "pending" || c.status === "failed" || c.status === "skipped").length;
   const batchRows = working ? candidates.filter((c) => c.inBatch) : [];
-  const batchFinished = batchRows.filter((c) => c.status === "done" || c.status === "failed" || c.status === "skipped").length;
+  const batchFinished = batchRows.filter((c) => c.status === "done" || c.status === "failed" || c.status === "skipped" || c.status === "larger").length;
   const batchProgress = batchRows.length
     ? batchRows.reduce(
         (sum, c) =>
-          sum + (c.status === "done" || c.status === "failed" || c.status === "skipped" ? 100 : c.status === "encoding" ? c.progress ?? 0 : 0),
+          sum + (c.status === "done" || c.status === "failed" || c.status === "skipped" || c.status === "larger" ? 100 : c.status === "encoding" ? c.progress ?? 0 : 0),
         0,
       ) / batchRows.length
     : 0;
@@ -738,14 +781,72 @@ export function OptimizeView({
     0,
   );
 
-  /** Estimated output bytes for one row: per-file config > folder plan, shifted by the quality tier. */
-  const estimateFor = (c: OptimizeCandidate): number => {
-    const recipe = c.config ?? effectiveRecipe;
+  /**
+   * The recipe a row will actually be encoded with: per-file config > folder
+   * override > the rule engine for this file's own details (same as the encode
+   * path) > the folder plan.
+   */
+  const plannedRecipeFor = (c: OptimizeCandidate): EncodeRecipe => {
+    if (c.config) return c.config;
+    if (override) return override.recipe;
+    if (c.metadata && recipeResult?.used !== "ai") {
+      const intent = optimizeIntent.trim();
+      return applyIntentConstraints(recipeFromPlan(evaluateRules(c.metadata, intent || undefined), "rule-engine"), intent, c.metadata).recipe;
+    }
+    return effectiveRecipe;
+  };
+  const plannedEncodeFor = (c: OptimizeCandidate) => {
+    const recipe = plannedRecipeFor(c);
     const codec = recipe.targetCodec === "vp9" ? "vp9" : recipe.targetCodec === "h265" ? "h265" : "h264";
-    return estimateSizeBytes(c.size, shiftCrf(recipe.crf, codec, qualityTier), codec);
+    return { recipe, codec, crf: shiftCrf(recipe.crf, codec, qualityTier) } as const;
+  };
+  /** Estimated output bytes for one row, shifted by the quality tier. */
+  const estimateFor = (c: OptimizeCandidate): number => {
+    const { codec, crf } = plannedEncodeFor(c);
+    return estimateSizeBytes(c.size, crf, codec);
+  };
+  /** Whether a new copy of this row would likely be bigger than the original. */
+  const growthFor = (c: OptimizeCandidate): GrowthPrediction | null => {
+    if (!c.metadata) return null;
+    const { recipe, codec, crf } = plannedEncodeFor(c);
+    return predictGrowth(c.metadata, codec, crf, recipe.targetScale);
   };
   const pendingSelected = selectedRows.filter((c) => c.status !== "done");
-  const estSaved = pendingSelected.reduce((acc, c) => acc + Math.max(0, c.size - estimateFor(c)), 0);
+  const estSaved = pendingSelected.reduce(
+    (acc, c) => acc + (growthFor(c)?.likely ? 0 : Math.max(0, c.size - estimateFor(c))),
+    0,
+  );
+  const largerRows = candidates.filter((c) => c.status === "larger");
+  const predictedRows = candidates.filter(
+    (c) => c.autoSkipped && !isSelected(c) && c.status === "pending" && growthFor(c)?.likely,
+  );
+  const predictedExample = predictedRows[0] ? growthFor(predictedRows[0]) : null;
+
+  // Once every video has been read, uncheck the ones a new copy would likely grow.
+  useEffect(() => {
+    if (checkUp !== "done" || autoSkipAppliedRef.current) return;
+    autoSkipAppliedRef.current = true;
+    setCandidates((prev) =>
+      prev.map((c) =>
+        c.status === "pending" && c.selected !== false && growthFor(c)?.likely
+          ? { ...c, selected: false, autoSkipped: true }
+          : c,
+      ),
+    );
+    // growthFor reads the current plan; this runs once per loaded folder.
+  }, [checkUp]);
+
+  const includePredicted = () =>
+    setCandidates((prev) =>
+      prev.map((c) => (predictedRows.some((r) => r.filePath === c.filePath) ? { ...c, selected: true } : c)),
+    );
+  const retryLargerAtSmaller = () => {
+    setQualityTier("smaller");
+    setCandidates((prev) =>
+      prev.map((c) => (c.status === "larger" ? { ...c, status: "pending" as const, selected: true, largerBytes: undefined } : c)),
+    );
+    setDismissedNotices((prev) => ({ ...prev, larger: true }));
+  };
   const allChecked = candidates.length > 0 && candidates.every(isSelected);
   const someChecked = !allChecked && candidates.some(isSelected);
 
@@ -754,7 +855,7 @@ export function OptimizeView({
     : candidates.length > 0
       ? `${candidates.length} videos`
       : "";
-  const finishedRun = !working && doneCount > 0 && queueCount === 0;
+  const finishedRun = !working && doneCount + largerRows.length > 0 && queueCount === 0;
   const revealOutput = () => {
     if (outputRoot) void import("@tauri-apps/api/core").then((m) => m.invoke("reveal_path", { path: outputRoot }));
   };
@@ -814,6 +915,42 @@ export function OptimizeView({
         </div>
       </div>
 
+      {/* ── Growth notices ───────────────────────────────────────────────── */}
+      {!working && largerRows.length > 0 && !dismissedNotices.larger ? (
+        <GrowthNotice
+          title={`${largerRows.length} ${largerRows.length === 1 ? "copy was" : "copies were"} bigger than the original`}
+          body={`${largerRows.length === 1 ? "It was" : "They were"} stopped and deleted, so nothing larger was saved. Your originals are untouched. These videos are already compressed efficiently; the Smaller quality setting may still shrink them, with some loss in detail.`}
+          actions={
+            <>
+              {qualityTier !== "smaller" ? (
+                <Button size="sm" variant="secondary" onClick={retryLargerAtSmaller}>
+                  Retry at Smaller quality
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" onClick={() => setDismissedNotices((prev) => ({ ...prev, larger: true }))}>
+                Keep originals
+              </Button>
+            </>
+          }
+        />
+      ) : null}
+      {!working && predictedRows.length > 0 && !dismissedNotices.predicted ? (
+        <GrowthNotice
+          title={`${predictedRows.length} ${predictedRows.length === 1 ? "video" : "videos"} would likely get bigger`}
+          body={`${predictedExample ? growthReason(predictedExample).replace(/;.*$/, "") : "Already compressed efficiently"}, so ${predictedRows.length === 1 ? "it was" : "they were"} left unchecked. If you include ${predictedRows.length === 1 ? "it" : "them"} anyway, any copy that comes out bigger is stopped and deleted.`}
+          actions={
+            <>
+              <Button size="sm" variant="secondary" onClick={includePredicted}>
+                Include anyway
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setDismissedNotices((prev) => ({ ...prev, predicted: true }))}>
+                Dismiss
+              </Button>
+            </>
+          }
+        />
+      ) : null}
+
       {/* ── File table ───────────────────────────────────────────────────── */}
       <div className="min-h-0 flex-1 overflow-y-auto px-8">
         <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
@@ -849,6 +986,7 @@ export function OptimizeView({
             {candidates.map((candidate, index) => {
               const checked = isSelected(candidate);
               const est = estimateFor(candidate);
+              const growth = candidate.status === "pending" ? growthFor(candidate) : null;
               return (
                 <tr key={candidate.filePath} className={cn("group", !checked && "text-muted-foreground")}>
                   <td className="border-b border-border/60 py-3 pl-3.5">
@@ -881,6 +1019,12 @@ export function OptimizeView({
                   <td className="border-b border-border/60 py-3 tabular-nums">
                     {candidate.status === "done" && candidate.outputBytes !== undefined ? (
                       <span className="text-success">{formatBytes(candidate.outputBytes)}</span>
+                    ) : candidate.status === "larger" ? (
+                      <span className="text-warning" title="Size of the copy that was stopped and deleted">
+                        {candidate.largerBytes ? `~${formatBytes(candidate.largerBytes)}` : "Larger"}
+                      </span>
+                    ) : growth?.likely ? (
+                      <span className="text-warning" title={growthReason(growth)}>May grow</span>
                     ) : checked ? (
                       formatSizeRange(est * 0.8, est * 1.2)
                     ) : (
@@ -1005,7 +1149,14 @@ export function OptimizeView({
           ) : finishedRun ? (
             <p className="text-[15px] font-medium tabular-nums">
               <CircleCheck className="mr-1.5 inline size-4 -translate-y-px text-success" aria-hidden />
-              {formatBytes(savedBytes)} saved across {doneCount} {doneCount === 1 ? "video" : "videos"}
+              {doneCount > 0
+                ? `${formatBytes(savedBytes)} saved across ${doneCount} ${doneCount === 1 ? "video" : "videos"}`
+                : "No smaller copies to save"}
+              {largerRows.length > 0 ? (
+                <span className="ml-2 text-[13px] font-normal text-muted-foreground">
+                  · {largerRows.length} kept as-is
+                </span>
+              ) : null}
             </p>
           ) : (
             <p className="text-[15px] font-medium tabular-nums">
@@ -1181,9 +1332,35 @@ function RowStatus({ candidate, selected, reading }: { candidate: OptimizeCandid
       );
     case "skipped":
       return <span className="text-muted-foreground">Stopped</span>;
+    case "larger":
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 text-warning"
+          title="The copy was heading to be bigger than the original, so it was stopped and deleted."
+        >
+          <AlertTriangle className="size-4" aria-hidden />
+          Kept original
+        </span>
+      );
     default:
+      if (!selected && candidate.autoSkipped) {
+        return <span className="text-muted-foreground" title="A new copy would likely be bigger than this file">Already compact</span>;
+      }
       return <span className="text-muted-foreground">{selected ? (candidate.metadata || !reading ? "Ready" : "Reading…") : "Skip"}</span>;
   }
+}
+
+function GrowthNotice({ title, body, actions }: { title: string; body: string; actions: ReactNode }) {
+  return (
+    <div role="status" className="mx-8 mb-4 flex flex-wrap items-start gap-3 rounded-lg border border-warning/30 bg-warning/10 px-4 py-3">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-medium text-foreground">{title}</p>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">{body}</p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">{actions}</div>
+    </div>
+  );
 }
 
 /** "MOV · 1080p" from the extension and the probed short side. */
